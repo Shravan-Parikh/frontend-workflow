@@ -1,0 +1,15 @@
+{
+  "$comment": "Example. setup.html generates the real one and Claude saves it here.",
+  "$schema": "prowiz-fe-kit/project-config@1",
+  "app": { "name": "Example App", "slug": "example-app", "purpose": "", "developer": "", "designer": "" },
+  "design": { "figmaLinks": [], "figmaPrototype": "", "htmlPrototype": "", "figmaAccess": "rest" },
+  "api": { "docs": [], "status": "not-started", "baseUrl": "/api" },
+  "roles": [
+    { "name": "admin", "description": "" },
+    { "name": "user", "description": "" }
+  ],
+  "modes": { "languages": ["en", "hi"], "darkMode": "yes" },
+  "devices": ["mobile", "tablet", "laptop", "desktop"],
+  "hosting": { "mode": "", "notes": "" },
+  "notes": ""
+}

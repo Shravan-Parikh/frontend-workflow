@@ -1,0 +1,21 @@
+{
+  "pulledAt": "2026-01-01T00:00:00.000Z",
+  "frames": [
+    {
+      "slug": "orders-orders-list-desktop",
+      "id": "12:345",
+      "fileKey": "AbCdEf123",
+      "page": "Orders",
+      "section": null,
+      "name": "Orders list – desktop",
+      "type": "FRAME",
+      "w": 1440,
+      "h": 1024,
+      "viewport": "desktop",
+      "png": "orders-orders-list-desktop.png",
+      "spec": "frames/orders-orders-list-desktop.json",
+      "exports": [],
+      "images": []
+    }
+  ]
+}

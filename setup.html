@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Start a new app — Prowiz Figma → React kit</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --card: #fff;
+        --fg: #14171c;
+        --muted: #5b6472;
+        --line: #dfe3e8;
+        --primary: #4f46e5;
+        --primary-h: #4338ca;
+        --ok: #15803d;
+        --warn: #b45309;
+        --radius: 10px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0c0e12;
+          --card: #15181d;
+          --fg: #f2f4f7;
+          --muted: #9aa3ae;
+          --line: #2a3039;
+          --primary: #6366f1;
+          --primary-h: #4f46e5;
+          --ok: #4ade80;
+          --warn: #fbbf24;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.5 system-ui,
+          -apple-system,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      .wrap {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 32px 20px 80px;
+      }
+      h1 {
+        font-size: 26px;
+        margin: 0 0 4px;
+      }
+      .lead {
+        color: var(--muted);
+        margin: 0 0 24px;
+      }
+      .steps {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin: 0 0 28px;
+        padding: 0;
+        list-style: none;
+        counter-reset: s;
+      }
+      .steps li {
+        counter-increment: s;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 4px 12px 4px 6px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .steps li::before {
+        content: counter(s);
+        display: inline-grid;
+        place-items: center;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: var(--primary);
+        color: #fff;
+        font-size: 12px;
+        margin-right: 6px;
+      }
+      section {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 20px;
+        margin-bottom: 16px;
+      }
+      section h2 {
+        font-size: 16px;
+        margin: 0 0 4px;
+      }
+      section > p.hint {
+        color: var(--muted);
+        margin: 0 0 14px;
+        font-size: 13px;
+      }
+      label {
+        display: block;
+        font-weight: 600;
+        font-size: 14px;
+        margin: 14px 0 6px;
+      }
+      label:first-of-type {
+        margin-top: 4px;
+      }
+      .req::after {
+        content: ' *';
+        color: #dc2626;
+      }
+      small {
+        display: block;
+        color: var(--muted);
+        font-weight: 400;
+        font-size: 12.5px;
+        margin-top: 4px;
+      }
+      input[type='text'],
+      input[type='url'],
+      input[type='number'],
+      textarea,
+      select {
+        width: 100%;
+        font: inherit;
+        color: inherit;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 9px 11px;
+      }
+      textarea {
+        min-height: 84px;
+        resize: vertical;
+      }
+      input:focus,
+      textarea:focus,
+      select:focus {
+        outline: 2px solid var(--primary);
+        outline-offset: 1px;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      @media (max-width: 640px) {
+        .row {
+          grid-template-columns: 1fr;
+        }
+      }
+      .checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 18px;
+      }
+      .checks label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 400;
+        margin: 0;
+      }
+      .role {
+        display: grid;
+        grid-template-columns: 180px 1fr 36px;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      @media (max-width: 640px) {
+        .role {
+          grid-template-columns: 1fr 36px;
+        }
+        .role input:nth-child(2) {
+          grid-column: 1 / -1;
+          grid-row: 2;
+        }
+      }
+      button {
+        font: inherit;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--fg);
+        padding: 9px 14px;
+        cursor: pointer;
+        min-height: 40px;
+      }
+      button.primary {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: #fff;
+        font-weight: 600;
+      }
+      button.primary:hover {
+        background: var(--primary-h);
+      }
+      button.icon {
+        padding: 0;
+        width: 36px;
+      }
+      .radio-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 8px;
+      }
+      .radio-cards label {
+        margin: 0;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-weight: 400;
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        cursor: pointer;
+      }
+      .radio-cards label:has(input:checked) {
+        border-color: var(--primary);
+        box-shadow: 0 0 0 1px var(--primary);
+      }
+      .radio-cards b {
+        display: block;
+        font-size: 14px;
+      }
+      .radio-cards span {
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .errors {
+        color: #dc2626;
+        font-size: 14px;
+        margin: 8px 0 0;
+      }
+      #out {
+        display: none;
+      }
+      #out.show {
+        display: block;
+      }
+      pre {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 14px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font:
+          12.5px/1.5 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+        max-height: 420px;
+        overflow: auto;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 12px;
+      }
+      .ok {
+        color: var(--ok);
+        font-size: 13px;
+        align-self: center;
+      }
+      .note {
+        background: color-mix(in srgb, var(--warn) 12%, transparent);
+        border-left: 3px solid var(--warn);
+        padding: 10px 12px;
+        border-radius: 6px;
+        font-size: 13.5px;
+        margin-top: 12px;
+      }
+      code {
+        font:
+          12.5px ui-monospace,
+          Menlo,
+          monospace;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 1px 5px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>Start a new app</h1>
+      <p class="lead">
+        Fill this in once. It makes a prompt you paste into Claude Code in this folder, and Claude takes it
+        from there: Figma inventory → questions for the designer and you → build → QA gate → handoff.
+      </p>
+      <ol class="steps">
+        <li>Copy &amp; rename the kit folder</li>
+        <li>Fill this form</li>
+        <li>Open Claude Code in the folder</li>
+        <li>Paste the prompt</li>
+        <li>Answer the two question lists</li>
+      </ol>
+
+      <form id="f" novalidate>
+        <section>
+          <h2>App</h2>
+          <p class="hint">Names are used for the package, page title and docs.</p>
+          <div class="row">
+            <div>
+              <label class="req" for="appName">App name</label
+              ><input type="text" id="appName" placeholder="e.g. RM-PM Pull" required />
+            </div>
+            <div>
+              <label for="slug">Short id</label
+              ><input type="text" id="slug" placeholder="rm-pm-pull" pattern="[a-z0-9-]+" /><small
+                >Lowercase and dashes. Used for the package name and the demo URL.</small
+              >
+            </div>
+          </div>
+          <label for="purpose">What it does and who uses it</label>
+          <textarea
+            id="purpose"
+            placeholder="e.g. Plant raw/packing material pull requests: line supervisors raise requests on a tablet, store team issues material, managers see status."
+          ></textarea>
+          <div class="row">
+            <div>
+              <label for="developer">Developer</label><input type="text" id="developer" placeholder="Name" />
+            </div>
+            <div>
+              <label for="designer">Designer</label><input type="text" id="designer" placeholder="Name" />
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2>Design</h2>
+          <p class="hint">
+            Give every Figma link that has screens for this app — a link to a page includes all its frames. Or
+            an HTML prototype.
+          </p>
+          <label class="req" for="figma"
+            >Figma design links <small style="display: inline">(one per line)</small></label
+          >
+          <textarea id="figma" placeholder="https://www.figma.com/design/AbC123/App?node-id=0-1"></textarea>
+          <label for="proto">Figma prototype link</label>
+          <input type="url" id="proto" placeholder="https://www.figma.com/proto/..." />
+          <label for="htmlProto">HTML prototype (URL or folder path) — if there's no Figma, or as well</label>
+          <input type="text" id="htmlProto" placeholder="https://… or ./prototype/index.html" />
+          <label>How Claude reads Figma</label>
+          <div class="radio-cards">
+            <label
+              ><input type="radio" name="figmaAccess" value="rest" checked />
+              <div>
+                <b>Figma token (recommended)</b
+                ><span
+                  >You add <code>FIGMA_TOKEN=…</code> to <code>.env.local</code> yourself. Never paste it in
+                  chat.</span
+                >
+              </div></label
+            >
+            <label
+              ><input type="radio" name="figmaAccess" value="mcp" />
+              <div><b>Figma MCP</b><span>Already connected in Claude Code.</span></div></label
+            >
+            <label
+              ><input type="radio" name="figmaAccess" value="exports" />
+              <div>
+                <b>PNG exports</b><span>I'll put 2x exports in <code>design-ref/png/</code>.</span>
+              </div></label
+            >
+          </div>
+          <div class="note" id="tokenNote">
+            Token: Figma → Settings → Security → Personal access tokens → scope <b>File content: read</b>.
+            Then create <code>.env.local</code> in this folder with one line
+            <code>FIGMA_TOKEN=your-token</code>.
+          </div>
+        </section>
+
+        <section>
+          <h2>API</h2>
+          <label for="apiDocs">API docs (URLs or file paths, one per line)</label>
+          <textarea
+            id="apiDocs"
+            placeholder="https://api.example.com/docs  or  ./docs/api.yaml  or a Postman collection"
+          ></textarea>
+          <div class="row">
+            <div>
+              <label for="apiStatus">Backend status</label>
+              <select id="apiStatus">
+                <option value="ready">Ready</option>
+                <option value="partial">Partly ready</option>
+                <option value="not-started" selected>Not ready — build on mocks</option>
+              </select>
+            </div>
+            <div>
+              <label for="apiBase">API base URL (if known)</label
+              ><input type="text" id="apiBase" placeholder="/api or https://…" />
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2>Roles</h2>
+          <p class="hint">
+            Who signs in, and roughly what each can do. Claude proposes the exact matrix in its questions.
+          </p>
+          <div id="roles"></div>
+          <button type="button" id="addRole">+ Add role</button>
+        </section>
+
+        <section>
+          <h2>Modes and devices</h2>
+          <label>Languages</label>
+          <div class="checks" id="langs">
+            <label><input type="checkbox" value="en" checked disabled /> English</label>
+            <label><input type="checkbox" value="hi" /> Hindi</label>
+            <label><input type="checkbox" value="mr" /> Marathi</label>
+            <label><input type="checkbox" value="ta" /> Tamil</label>
+            <label><input type="checkbox" value="te" /> Telugu</label>
+            <label><input type="checkbox" value="gu" /> Gujarati</label>
+          </div>
+          <label>Dark mode</label>
+          <div class="checks">
+            <label><input type="radio" name="dark" value="yes" /> Yes</label>
+            <label><input type="radio" name="dark" value="no" checked /> No</label>
+            <label><input type="radio" name="dark" value="later" /> Later</label>
+          </div>
+          <label>Devices</label>
+          <div class="checks" id="devices">
+            <label><input type="checkbox" value="mobile" checked /> Phone</label>
+            <label><input type="checkbox" value="tablet" checked /> Tablet</label>
+            <label><input type="checkbox" value="laptop" checked /> Laptop</label>
+            <label><input type="checkbox" value="desktop" checked /> Desktop</label>
+            <label><input type="checkbox" value="kiosk" /> Kiosk / TV</label>
+          </div>
+        </section>
+
+        <section>
+          <h2>Hosting <small style="display: inline">(optional — can decide at handoff)</small></h2>
+          <div class="radio-cards">
+            <label
+              ><input type="radio" name="hosting" value="" checked />
+              <div><b>Decide later</b><span>Claude asks at handoff.</span></div></label
+            >
+            <label
+              ><input type="radio" name="hosting" value="localhost" />
+              <div><b>Localhost only</b><span>Review on your machine.</span></div></label
+            >
+            <label
+              ><input type="radio" name="hosting" value="demo-vm" />
+              <div>
+                <b>Prowiz demo VM</b><span><code>&lt;id&gt;.13-205-197-229.sslip.io</code></span>
+              </div></label
+            >
+            <label
+              ><input type="radio" name="hosting" value="other" />
+              <div><b>Our own environment</b><span>Add details below.</span></div></label
+            >
+          </div>
+          <label for="hostingNotes">Hosting notes</label>
+          <input type="text" id="hostingNotes" placeholder="e.g. client staging, Docker + nginx" />
+        </section>
+
+        <section>
+          <h2>Anything else</h2>
+          <textarea
+            id="notes"
+            placeholder="Deadlines, screens to skip, known Figma issues, reference apps…"
+          ></textarea>
+        </section>
+
+        <div class="actions">
+          <button type="submit" class="primary">Make the start prompt</button>
+          <button type="button" id="reset">Clear form</button>
+        </div>
+        <p class="errors" id="errors" role="alert"></p>
+      </form>
+
+      <section id="out" aria-live="polite">
+        <h2>Your start prompt</h2>
+        <p class="hint">
+          Open Claude Code in this folder (<code>claude</code> in a terminal, or the desktop app → Code → this
+          folder) and paste it.
+        </p>
+        <pre id="prompt"></pre>
+        <div class="actions">
+          <button type="button" class="primary" id="copy">Copy prompt</button>
+          <button type="button" id="save">Download project.config.json</button>
+          <span class="ok" id="copied"></span>
+        </div>
+        <div class="note" id="figmaReminder"></div>
+      </section>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const KEY = 'fw.setup';
+      const ROLE_DEFAULTS = [
+        ['admin', 'Manages users and master data'],
+        ['user', 'Day-to-day work'],
+      ];
+
+      function roleRow(name = '', desc = '') {
+        const row = document.createElement('div');
+        row.className = 'role';
+        row.innerHTML = `<input type="text" aria-label="Role name" placeholder="role name" value="${name.replace(/"/g, '&quot;')}">
+    <input type="text" aria-label="What this role does" placeholder="what they do" value="${desc.replace(/"/g, '&quot;')}">
+    <button type="button" class="icon" aria-label="Remove role">✕</button>`;
+        row.querySelector('button').onclick = () => {
+          row.remove();
+          persist();
+        };
+        $('roles').appendChild(row);
+      }
+      $('addRole').onclick = () => roleRow();
+
+      const lines = (v) =>
+        v
+          .split(/\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const slugify = (s) =>
+        s
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
+      $('appName').addEventListener('input', () => {
+        if (!$('slug').dataset.touched) $('slug').value = slugify($('appName').value);
+      });
+      $('slug').addEventListener('input', () => {
+        $('slug').dataset.touched = '1';
+      });
+      document.querySelectorAll('input[name=figmaAccess]').forEach((r) =>
+        r.addEventListener('change', () => {
+          $('tokenNote').style.display =
+            document.querySelector('input[name=figmaAccess]:checked').value === 'rest' ? '' : 'none';
+        }),
+      );
+
+      function collect() {
+        const radio = (n) => document.querySelector(`input[name=${n}]:checked`)?.value ?? '';
+        const checked = (id) => [...$(id).querySelectorAll('input:checked')].map((i) => i.value);
+        return {
+          $schema: 'prowiz-fe-kit/project-config@1',
+          createdAt: new Date().toISOString(),
+          app: {
+            name: $('appName').value.trim(),
+            slug: $('slug').value.trim() || slugify($('appName').value),
+            purpose: $('purpose').value.trim(),
+            developer: $('developer').value.trim(),
+            designer: $('designer').value.trim(),
+          },
+          design: {
+            figmaLinks: lines($('figma').value),
+            figmaPrototype: $('proto').value.trim(),
+            htmlPrototype: $('htmlProto').value.trim(),
+            figmaAccess: radio('figmaAccess'),
+          },
+          api: {
+            docs: lines($('apiDocs').value),
+            status: $('apiStatus').value,
+            baseUrl: $('apiBase').value.trim(),
+          },
+          roles: [...$('roles').querySelectorAll('.role')]
+            .map((r) => {
+              const [n, d] = r.querySelectorAll('input');
+              return { name: slugify(n.value), description: d.value.trim() };
+            })
+            .filter((r) => r.name),
+          modes: { languages: checked('langs'), darkMode: radio('dark') },
+          devices: checked('devices'),
+          hosting: { mode: radio('hosting'), notes: $('hostingNotes').value.trim() },
+          notes: $('notes').value.trim(),
+        };
+      }
+
+      function validate(c) {
+        const e = [];
+        if (!c.app.name) e.push('App name is required.');
+        if (!/^[a-z0-9-]+$/.test(c.app.slug)) e.push('Short id: lowercase letters, digits and dashes only.');
+        if (!c.design.figmaLinks.length && !c.design.htmlPrototype)
+          e.push('Add at least one Figma link or an HTML prototype.');
+        for (const l of c.design.figmaLinks)
+          if (!/^https:\/\/(www\.)?figma\.com\/(file|design|proto|board)\//.test(l))
+            e.push(`Not a Figma file link: ${l}`);
+        if (!c.roles.length) e.push('Add at least one role.');
+        return e;
+      }
+
+      function promptFor(c) {
+        const access = {
+          rest: 'I will add FIGMA_TOKEN to .env.local myself (check it exists, never print it); use `npm run figma:pull`.',
+          mcp: 'The Figma MCP is connected in this Claude Code; use it to pull frames, specs, variables and screenshots.',
+          exports:
+            'I will put 2x PNG exports of every frame in design-ref/png/; use them with the Figma links for specs where possible.',
+        }[c.design.figmaAccess];
+        return `We are starting a new app from the Prowiz Figma → React starter kit in this folder.
+
+1. Read CLAUDE.md and START-HERE.md.
+2. Save the JSON below, exactly, as project.config.json (overwrite the example).
+3. Start Phase 0 with the fe-intake skill. Follow the phases in order, keep PROGRESS.md updated, and do not write app code until the designer and developer question lists are answered.
+
+Figma access: ${access}
+
+\`\`\`json
+${JSON.stringify(c, null, 2)}
+\`\`\``;
+      }
+
+      function persist() {
+        try {
+          localStorage.setItem(KEY, JSON.stringify(collect()));
+        } catch {}
+      }
+      document.addEventListener('input', persist);
+
+      function restore() {
+        let c;
+        try {
+          c = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+        } catch {}
+        if (!c) {
+          ROLE_DEFAULTS.forEach(([n, d]) => roleRow(n, d));
+          return;
+        }
+        $('appName').value = c.app?.name ?? '';
+        $('slug').value = c.app?.slug ?? '';
+        if (c.app?.slug) $('slug').dataset.touched = '1';
+        $('purpose').value = c.app?.purpose ?? '';
+        $('developer').value = c.app?.developer ?? '';
+        $('designer').value = c.app?.designer ?? '';
+        $('figma').value = (c.design?.figmaLinks ?? []).join('\n');
+        $('proto').value = c.design?.figmaPrototype ?? '';
+        $('htmlProto').value = c.design?.htmlPrototype ?? '';
+        const set = (n, v) => {
+          const el = document.querySelector(`input[name=${n}][value="${v}"]`);
+          if (el) el.checked = true;
+        };
+        set('figmaAccess', c.design?.figmaAccess ?? 'rest');
+        set('dark', c.modes?.darkMode ?? 'no');
+        set('hosting', c.hosting?.mode ?? '');
+        $('apiDocs').value = (c.api?.docs ?? []).join('\n');
+        $('apiStatus').value = c.api?.status ?? 'not-started';
+        $('apiBase').value = c.api?.baseUrl ?? '';
+        (c.roles?.length ? c.roles.map((r) => [r.name, r.description]) : ROLE_DEFAULTS).forEach(([n, d]) =>
+          roleRow(n, d),
+        );
+        $('langs')
+          .querySelectorAll('input')
+          .forEach((i) => {
+            if (!i.disabled) i.checked = (c.modes?.languages ?? []).includes(i.value);
+          });
+        $('devices')
+          .querySelectorAll('input')
+          .forEach((i) => {
+            i.checked = (c.devices ?? ['mobile', 'tablet', 'laptop', 'desktop']).includes(i.value);
+          });
+        $('hostingNotes').value = c.hosting?.notes ?? '';
+        $('notes').value = c.notes ?? '';
+        $('tokenNote').style.display = (c.design?.figmaAccess ?? 'rest') === 'rest' ? '' : 'none';
+      }
+      restore();
+
+      $('f').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const c = collect();
+        const errs = validate(c);
+        $('errors').textContent = errs.join(' ');
+        if (errs.length) return;
+        persist();
+        $('prompt').textContent = promptFor(c);
+        $('figmaReminder').innerHTML =
+          c.design.figmaAccess === 'rest'
+            ? 'Before pasting: create <code>.env.local</code> in this folder with <code>FIGMA_TOKEN=your-token</code>. Claude checks that it exists but never reads it out.'
+            : c.design.figmaAccess === 'exports'
+              ? 'Before pasting: put 2x PNG exports of every frame in <code>design-ref/png/</code>.'
+              : 'Make sure the Figma MCP shows as connected in Claude Code.';
+        $('out').classList.add('show');
+        $('out').scrollIntoView({ behavior: 'smooth' });
+      });
+      $('copy').onclick = async () => {
+        await navigator.clipboard.writeText($('prompt').textContent).catch(() => {});
+        $('copied').textContent = 'Copied ✓';
+        setTimeout(() => ($('copied').textContent = ''), 2000);
+      };
+      $('save').onclick = () => {
+        const blob = new Blob([JSON.stringify(collect(), null, 2)], { type: 'application/json' });
+        const a = Object.assign(document.createElement('a'), {
+          href: URL.createObjectURL(blob),
+          download: 'project.config.json',
+        });
+        a.click();
+        URL.revokeObjectURL(a.href);
+      };
+      $('reset').onclick = () => {
+        if (confirm('Clear the form?')) {
+          try { localStorage.removeItem(KEY); } catch {}
+          location.reload();
+        }
+      };
+    </script>
+  </body>
+</html>

@@ -1,0 +1,1025 @@
+#!/usr/bin/env node
+/**
+ * UI audit — the part of the QA gate that opens the app in a real browser. DOM checks only,
+ * no screenshots, so it is cheap to run and cheap for Claude to read.
+ *
+ * For every route in qa/qa.config.json it opens the page at every viewport × theme × locale
+ * (signed in as the route's role, with mock data) and checks for the bugs QA keeps finding:
+ * sideways scroll, stray / double / nested scroll, pages that keep growing, overlapping controls,
+ * text cut off or running into neighbours, small tap targets, broken images, untranslated keys,
+ * Figma sample text, raw error text, console errors, failed requests, accessibility (axe),
+ * layout shift when switching language or theme. Then, per route: every [data-qa-open] trigger is
+ * clicked and the dialog/menu it opens is audited too; every [data-qa-form] is submitted empty
+ * and with letters in number fields; every mock scenario (empty, error, slow, long text, many
+ * rows) must show the right shared state; denied roles must see the access-denied state; and the
+ * 404 route must show the not-found state.
+ *
+ * Usage:
+ *   node kit/gate/audit.mjs                     full run
+ *   node kit/gate/audit.mjs --only /items       routes whose path contains "/items"
+ *   node kit/gate/audit.mjs --viewports mobile,desktop --themes light --locales en
+ *   node kit/gate/audit.mjs --no-scenarios --no-axe --no-open     faster partial runs
+ *   node kit/gate/audit.mjs --selftest          prove every check still fires
+ * Writes: qa-report/audit.json and qa-report/audit.md. Exit 1 when any error-level finding exists.
+ */
+import AxeBuilder from '@axe-core/playwright';
+import { chromium } from 'playwright';
+import { ensureServer, loadConfig, newContext, parseArgs, urlFor, writeOut } from './lib.mjs';
+
+const args = parseArgs();
+
+// ------------------------------------------------------- in-page checks ---
+
+/** Runs inside the page. Returns raw findings; severity is decided in node. */
+function inspectPage({ fit, isMobile, scope }) {
+  const out = [];
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const doc = document.documentElement;
+  const root = scope ? (document.querySelector(scope) ?? document.body) : document.body;
+
+  const describe = (el, withText = true) => {
+    if (!el || el === document.body) return 'body';
+    const parts = [];
+    let cur = el;
+    for (let i = 0; cur && cur !== document.body && i < 4; i++) {
+      let s = cur.tagName.toLowerCase();
+      if (cur.id) s += `#${cur.id}`;
+      const label =
+        cur.getAttribute('aria-label') || cur.getAttribute('data-qa') || cur.getAttribute('data-testid');
+      if (label) s += `[${label.slice(0, 30)}]`;
+      else if (typeof cur.className === 'string' && cur.className.trim())
+        s += '.' + cur.className.trim().split(/\s+/).slice(0, 3).join('.');
+      parts.unshift(s);
+      cur = cur.parentElement;
+    }
+    const text = (el.innerText || el.getAttribute?.('aria-label') || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 50);
+    return parts.join(' > ') + (withText && text ? `  "${text}"` : '');
+  };
+
+  const visibleRect = (el) => {
+    const r = el.getBoundingClientRect();
+    let left = r.left,
+      top = r.top,
+      right = r.right,
+      bottom = r.bottom;
+    for (let p = el.parentElement; p && p !== document.body && p !== doc; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+        const pr = p.getBoundingClientRect();
+        if (cs.overflowX !== 'visible') {
+          left = Math.max(left, pr.left);
+          right = Math.min(right, pr.right);
+        }
+        if (cs.overflowY !== 'visible') {
+          top = Math.max(top, pr.top);
+          bottom = Math.min(bottom, pr.bottom);
+        }
+      }
+      if (cs.position === 'fixed') break;
+    }
+    return { left, top, right, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  };
+
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
+    if (r.width <= 1 && r.height <= 1) return false; // sr-only text is 1px on purpose
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) > 0.01;
+  };
+  const scrollsX = (el) => {
+    const o = getComputedStyle(el).overflowX;
+    return (o === 'auto' || o === 'scroll') && el.scrollWidth > el.clientWidth + 1;
+  };
+  const scrollsY = (el) => {
+    const o = getComputedStyle(el).overflowY;
+    return (o === 'auto' || o === 'scroll') && el.scrollHeight > el.clientHeight + 1;
+  };
+  const insideXScroller = (el) => {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement)
+      if (scrollsX(p)) return true;
+    return false;
+  };
+  const clipsX = (el) => {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      const o = getComputedStyle(p).overflowX;
+      if (o === 'hidden' || o === 'clip') return p;
+    }
+    return null;
+  };
+
+  const all = Array.from(root.querySelectorAll('*'));
+
+  if (!scope) {
+    // 1. Sideways scroll of the whole page.
+    const overflowX = Math.max(doc.scrollWidth, document.body.scrollWidth) - vw;
+    if (overflowX > 1) {
+      const culprits = all
+        .filter((el) => visible(el) && !insideXScroller(el) && !clipsX(el))
+        .filter((el) => el.getBoundingClientRect().right > vw + 1)
+        .filter((el) => !Array.from(el.children).some((c) => c.getBoundingClientRect().right > vw + 1))
+        .slice(0, 5)
+        .map((el) => `${describe(el)} (right edge ${Math.round(el.getBoundingClientRect().right)}px)`);
+      out.push({
+        check: 'horizontal-scroll',
+        detail: `Page is ${overflowX}px wider than the screen`,
+        where: culprits,
+      });
+    }
+
+    // 2. Page-level scroll. The app shell owns scrolling (<main data-scroll-root>), so the document
+    //    itself should never scroll inside the shell; fit pages must never scroll at all.
+    const overflowY = Math.max(doc.scrollHeight, document.body.scrollHeight) - vh;
+    const inShell = !!document.querySelector('[data-scroll-root]');
+    if (fit && overflowY > 1) {
+      out.push({
+        check: 'page-scroll-on-fit-page',
+        detail: `Page should fit one screen but scrolls by ${overflowY}px`,
+      });
+    } else if (inShell && overflowY > 1) {
+      out.push({
+        check: 'stray-page-scroll',
+        detail: `Document scrolls by ${overflowY}px outside the shell's scroll area (h-screen/100vh + padding, or content escaping the shell)`,
+      });
+    } else if (!inShell && !fit && overflowY > 1 && overflowY <= 48) {
+      out.push({
+        check: 'stray-page-scroll',
+        detail: `Page scrolls by only ${overflowY}px — usually an h-screen + padding/margin bug`,
+      });
+    }
+
+    // 3. Scroll inside scroll.
+    const yScrollers = all.filter((el) => visible(el) && scrollsY(el));
+    const pageScrolls = overflowY > 1;
+    for (const el of yScrollers) {
+      const r = el.getBoundingClientRect();
+      if (r.height < 120) continue; // small lists and dropdowns are fine
+      const parent = yScrollers.find((p) => p !== el && p.contains(el));
+      if (parent) {
+        out.push({
+          check: 'nested-scroll',
+          detail: 'Scroll area inside another scroll area',
+          where: [describe(el), `inside ${describe(parent)}`],
+        });
+      } else if (pageScrolls && r.height >= vh * 0.5) {
+        out.push({
+          check: 'double-scroll',
+          detail: 'Page scrolls AND a large inner area scrolls too',
+          where: [describe(el)],
+        });
+      }
+    }
+  }
+
+  // 4. Text cut off, or running into a neighbour.
+  for (const el of all) {
+    if (!visible(el) || el.children.length > 0) continue;
+    const text = (el.textContent || '').trim();
+    if (text.length < 2) continue;
+    const cs = getComputedStyle(el);
+    if (cs.textOverflow === 'ellipsis' || cs.webkitLineClamp !== 'none') continue; // intentional truncation
+    if (scrollsX(el)) continue;
+    if (el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0 && cs.display !== 'inline') {
+      const clipped = cs.overflowX === 'hidden' || cs.overflowX === 'clip';
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const tr = range.getBoundingClientRect();
+      const neighbours = [
+        ...(el.parentElement?.children ?? []),
+        ...(el.parentElement?.parentElement?.children ?? []),
+      ].filter((n) => n !== el && n !== el.parentElement && !n.contains(el) && visible(n));
+      const hits = neighbours.find((n) => {
+        const nr = n.getBoundingClientRect();
+        return (
+          Math.min(tr.right, nr.right) - Math.max(tr.left, nr.left) > 1 &&
+          Math.min(tr.bottom, nr.bottom) - Math.max(tr.top, nr.top) > 1
+        );
+      });
+      if (clipped || hits) {
+        out.push({
+          check: 'text-overflow',
+          detail: clipped
+            ? `Text is cut off: ${el.scrollWidth - el.clientWidth}px hidden`
+            : `Text runs ${el.scrollWidth - el.clientWidth}px past its box into a neighbour`,
+          where: hits ? [describe(el), `runs into ${describe(hits)}`] : [describe(el)],
+        });
+      }
+    }
+  }
+
+  // 5. Overlapping controls and small tap targets.
+  const controls = all.filter(
+    (el) =>
+      el.matches(
+        'button, a[href], input:not([type=hidden]), select, textarea, [role=button], [role=tab], [role=switch], [role=checkbox]',
+      ) && visible(el),
+  );
+  const onScreen = controls.filter((el) => {
+    const v = visibleRect(el);
+    return v.width > 2 && v.height > 2;
+  });
+  const pinned = (el) => {
+    for (let p = el; p && p !== document.body; p = p.parentElement) {
+      const pos = getComputedStyle(p).position;
+      if (pos === 'fixed' || pos === 'sticky') return true;
+    }
+    return false;
+  };
+  const topmost = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return true;
+    const hit = document.elementFromPoint(
+      Math.min(vw - 1, Math.max(0, r.left + r.width / 2)),
+      Math.min(vh - 1, Math.max(0, r.top + r.height / 2)),
+    );
+    return hit && (el === hit || el.contains(hit) || hit.contains(el));
+  };
+  for (let i = 0; i < onScreen.length; i++) {
+    for (let j = i + 1; j < onScreen.length; j++) {
+      const a = onScreen[i],
+        b = onScreen[j];
+      if (a.contains(b) || b.contains(a)) continue;
+      if (pinned(a) !== pinned(b)) continue;
+      // Intended: an icon button sitting inside its input (show password, clear, unit picker).
+      if (a.closest('[data-adornment]') || b.closest('[data-adornment]')) continue;
+      const ra = visibleRect(a),
+        rb = visibleRect(b);
+      const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+      const h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+      if (w <= 2 || h <= 2) continue;
+      const smaller = Math.min(ra.width * ra.height, rb.width * rb.height);
+      if ((w * h) / smaller > 0.3)
+        out.push({ check: 'overlap', detail: 'Two controls overlap', where: [describe(a), describe(b)] });
+    }
+    const el = onScreen[i];
+    // A control that is covered by something else at its centre can't be tapped.
+    if (!topmost(el) && !el.closest('[aria-hidden=true]')) {
+      const r = el.getBoundingClientRect();
+      const cover = document.elementFromPoint(
+        Math.min(vw - 1, r.left + r.width / 2),
+        Math.min(vh - 1, r.top + r.height / 2),
+      );
+      const inDialogBackdrop = cover && cover.matches('[data-state=open]') && !cover.contains(el);
+      if (cover && !inDialogBackdrop && !scope)
+        out.push({
+          check: 'covered-control',
+          detail: 'A control is covered by another element and cannot be clicked',
+          where: [describe(el), `covered by ${describe(cover)}`],
+        });
+    }
+    const vr = visibleRect(el);
+    const hitRect = (node) => {
+      const b = node.getBoundingClientRect();
+      const ps = getComputedStyle(node, '::before');
+      if (ps.content === 'none' || ps.position !== 'absolute') return b;
+      const pr = { w: parseFloat(ps.width) || 0, h: parseFloat(ps.height) || 0 };
+      return { width: Math.max(b.width, pr.w), height: Math.max(b.height, pr.h) };
+    };
+    let r = hitRect(el);
+    const lbl = el.closest('label');
+    if (lbl) {
+      const lr = hitRect(lbl);
+      if (lr.width * lr.height > r.width * r.height) r = lr;
+    }
+    const box = el.getBoundingClientRect();
+    if (vr.width < box.width - 1 || vr.height < box.height - 1) continue;
+    if (
+      isMobile &&
+      (r.width < 40 || r.height < 40) &&
+      !el.matches('input[type=checkbox], input[type=radio]') &&
+      topmost(el)
+    ) {
+      const inText = el.tagName === 'A' && getComputedStyle(el).display === 'inline';
+      if (!inText)
+        out.push({
+          check: 'small-tap-target',
+          detail: `Tap target ${Math.round(r.width)}×${Math.round(r.height)}px (min 40, aim for 44)`,
+          where: [describe(el, false)],
+        });
+    }
+  }
+
+  // 6. Broken images and media that never loaded.
+  for (const img of root.querySelectorAll('img')) {
+    if (img.complete && img.naturalWidth === 0 && visible(img) && img.getAttribute('src')) {
+      out.push({
+        check: 'broken-image',
+        detail: 'Image failed to load',
+        where: [img.getAttribute('src').slice(0, 120)],
+      });
+    }
+  }
+  for (const video of root.querySelectorAll('video')) {
+    if (visible(video) && video.readyState < 2 && !video.poster) {
+      out.push({
+        check: 'blank-media',
+        detail: 'Video has no frame and no poster yet (shows a black box)',
+        where: [describe(video, false)],
+      });
+    }
+  }
+
+  // 7. Text that must never reach a user.
+  const text = root.innerText || '';
+  const fieldText = Array.from(root.querySelectorAll('input, textarea'))
+    .map((i) => `${i.getAttribute('placeholder') ?? ''} ${i.value ?? ''}`)
+    .join(' ');
+  const rawKey = text.match(/⟦[^⟧]+⟧/);
+  if (rawKey) out.push({ check: 'raw-i18n-key', detail: `Untranslated key on screen: ${rawKey[0]}` });
+  const sample = (text + ' ' + fieldText).match(
+    /untitledui|olivia rhye|olivia@|lorem ipsum|dolor sit amet|john doe|jane doe|@example\.com|phoenix baker|lana steiner/i,
+  );
+  if (sample) out.push({ check: 'sample-text', detail: `Figma/kit sample text on screen: "${sample[0]}"` });
+  const rawError = text.match(
+    /Failed to fetch|NetworkError|TypeError|ReferenceError|SyntaxError|Unexpected token|\[object Object\]|\bundefined\b|\bNaN\b|Internal Server Error|at [\w.]+ \(.*:\d+:\d+\)/,
+  );
+  if (rawError)
+    out.push({ check: 'raw-error-text', detail: `Raw technical text on screen: "${rawError[0]}"` });
+
+  return out;
+}
+
+/** Positions of stable chrome (header, nav, tabs, page title) — compared before/after a toggle. */
+function stableRects() {
+  const els = Array.from(
+    document.querySelectorAll(
+      'header > *, header button, nav a, nav button, [role=tab], [role=group] > button, h1',
+    ),
+  )
+    .filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    })
+    .slice(0, 80);
+  return els.map((el, i) => {
+    const r = el.getBoundingClientRect();
+    // Identity by structure, not label (labels change with language/theme).
+    const id = `${el.tagName.toLowerCase()}#${i}`;
+    return {
+      id,
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+      header: !!el.closest('header, nav, [role=tablist]'),
+    };
+  });
+}
+
+async function checkGrowth(page) {
+  const heights = [];
+  let requests = 0;
+  const onReq = (r) => {
+    if (['xhr', 'fetch'].includes(r.resourceType())) requests++;
+  };
+  page.on('request', onReq);
+  for (let i = 0; i < 4; i++) {
+    heights.push(
+      await page.evaluate(() => {
+        const s = document.querySelector('[data-scroll-root]') ?? document.documentElement;
+        return s.scrollHeight;
+      }),
+    );
+    await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      document.querySelectorAll('*').forEach((el) => {
+        const o = getComputedStyle(el).overflowY;
+        if ((o === 'auto' || o === 'scroll') && el.scrollHeight > el.clientHeight + 1)
+          el.scrollTop = el.scrollHeight;
+      });
+    });
+    await page.waitForTimeout(500);
+  }
+  page.off('request', onReq);
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    document.querySelectorAll('*').forEach((el) => {
+      if (el.scrollTop) el.scrollTop = 0;
+    });
+  });
+  const findings = [];
+  if (heights.every((h, i) => i === 0 || h > heights[i - 1] + 20))
+    findings.push({
+      check: 'page-keeps-growing',
+      detail: `Height grew on every scroll: ${heights.join(' → ')}px`,
+    });
+  if (requests >= 6)
+    findings.push({ check: 'requests-on-scroll', detail: `${requests} API calls fired just from scrolling` });
+  return findings;
+}
+
+// -------------------------------------------------------------- severity ---
+
+const SEVERITY = {
+  'horizontal-scroll': 'error',
+  'page-scroll-on-fit-page': 'error',
+  'stray-page-scroll': 'error',
+  'nested-scroll': 'warn',
+  'double-scroll': 'error',
+  'page-keeps-growing': 'error',
+  'requests-on-scroll': 'warn',
+  'text-overflow': 'warn',
+  overlap: 'error',
+  'covered-control': 'error',
+  'small-tap-target': 'warn',
+  'broken-image': 'error',
+  'blank-media': 'warn',
+  'raw-i18n-key': 'error',
+  'sample-text': 'error',
+  'raw-error-text': 'error',
+  'console-error': 'error',
+  'page-error': 'error',
+  'failed-request': 'error',
+  'load-failed': 'error',
+  'locale-shift': 'error',
+  'theme-shift': 'warn',
+  'a11y-critical': 'error',
+  'a11y-serious': 'warn',
+  'state-missing': 'error',
+  'loading-state-missing': 'warn',
+  'form-accepts-invalid': 'error',
+  'role-not-denied': 'error',
+  'not-found-missing': 'error',
+  'open-failed': 'warn',
+};
+
+// ---------------------------------------------------------------- runner ---
+
+function watch(page, cfg, sink, { expectStatus = [] } = {}) {
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    const text = msg.text();
+    if (/Download the React DevTools|\[HMR\]|\[vite\]|^Failed to load resource/.test(text)) return;
+    sink.push({ check: 'console-error', detail: text.slice(0, 300) });
+  });
+  page.on('pageerror', (err) =>
+    sink.push({ check: 'page-error', detail: String(err.message).slice(0, 300) }),
+  );
+  page.on('response', (res) => {
+    const u = res.url();
+    if (res.status() < 400 || !u.startsWith(cfg.baseUrl)) return;
+    if (expectStatus.includes(res.status())) return;
+    sink.push({
+      check: 'failed-request',
+      detail: `${res.status()} ${res.request().method()} ${u.replace(cfg.baseUrl, '')}`.slice(0, 200),
+    });
+  });
+}
+
+async function settle(page) {
+  await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
+  await page.waitForTimeout(400);
+}
+
+async function main() {
+  if (args.has('--selftest')) return selfTest();
+  const cfg = loadConfig();
+  const only = args.val('--only');
+  const viewports = args.list('--viewports') ?? Object.keys(cfg.viewports);
+  const themes = args.list('--themes') ?? cfg.themes;
+  const locales = args.list('--locales') ?? cfg.locales;
+  const runScenarios = !args.has('--no-scenarios');
+  const runAxe = !args.has('--no-axe');
+  const runOpen = !args.has('--no-open');
+  const routes = cfg.routes.filter((r) => !only || r.path.includes(only));
+  if (!routes.length) {
+    console.error(`No routes match ${only}`);
+    process.exit(2);
+  }
+
+  const stop = await ensureServer(cfg);
+  const browser = await chromium.launch();
+  const findings = [];
+  const started = Date.now();
+  let loads = 0;
+  const add = (where, list) => {
+    for (const f of list) findings.push({ ...where, severity: SEVERITY[f.check] ?? 'warn', ...f });
+  };
+  const tick = (label, list) => {
+    loads++;
+    process.stdout.write(`${list.some((f) => SEVERITY[f.check] === 'error') ? '✗' : '✓'} ${label}\n`);
+  };
+
+  try {
+    // 1. Every route × viewport × theme × locale, default data.
+    for (const route of routes) {
+      for (const viewport of viewports) {
+        const isMobile = !!cfg.viewports[viewport]?.mobile;
+        for (const theme of themes) {
+          for (const locale of locales) {
+            const where = {
+              route: route.path,
+              role: route.role ?? 'guest',
+              viewport,
+              theme,
+              locale,
+              state: 'default',
+            };
+            const local = [];
+            const ctx = await newContext(browser, cfg, { viewport, theme, locale, role: route.role });
+            const page = await ctx.newPage();
+            watch(page, cfg, local, { expectStatus: route.expectStatus ?? [] });
+            try {
+              await page.goto(urlFor(cfg, route.path, 'default'), {
+                waitUntil: 'domcontentloaded',
+                timeout: 45_000,
+              });
+              await settle(page);
+              const finalPath = new URL(page.url()).pathname;
+              if (route.role && finalPath.startsWith('/login')) {
+                local.push({
+                  check: 'load-failed',
+                  detail: 'Redirected to /login — mock session not accepted (check auth in qa.config.json)',
+                });
+              } else {
+                local.push(...(await page.evaluate(inspectPage, { fit: !!route.fit, isMobile })));
+                const first = theme === themes[0] && locale === locales[0];
+                if (!route.fit && first) local.push(...(await checkGrowth(page)));
+                if (
+                  runAxe &&
+                  locale === locales[0] &&
+                  (viewport === viewports[0] || viewport === viewports.at(-1))
+                ) {
+                  const axe = await new AxeBuilder({ page })
+                    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'])
+                    .analyze();
+                  for (const v of axe.violations) {
+                    if (v.impact !== 'critical' && v.impact !== 'serious') continue;
+                    local.push({
+                      check: v.impact === 'critical' ? 'a11y-critical' : 'a11y-serious',
+                      detail: `${v.id}: ${v.help}`,
+                      where: v.nodes.slice(0, 3).map((n) => n.target.join(' ')),
+                    });
+                  }
+                }
+                // Switching language must not move the header, nav, tabs or title.
+                if (locales.length > 1 && locale === locales[0] && theme === themes[0]) {
+                  const before = await page.evaluate(stableRects);
+                  for (const other of locales.slice(1)) {
+                    const ok = await page.evaluate(
+                      (l) => (window.__fw ? (window.__fw.setLocale(l), true) : false),
+                      other,
+                    );
+                    if (!ok) break;
+                    await page.waitForTimeout(250);
+                    const after = await page.evaluate(stableRects);
+                    const moved = before
+                      .map((b, i) => [b, after[i]])
+                      .filter(
+                        ([b, a]) =>
+                          a &&
+                          b.header &&
+                          (Math.abs(b.x - a.x) > 2 || Math.abs(b.w - a.w) > 2 || Math.abs(b.h - a.h) > 2),
+                      );
+                    if (moved.length) {
+                      local.push({
+                        check: 'locale-shift',
+                        detail: `Switching ${locale} → ${other} moves/resizes ${moved.length} header/nav/tab element(s)`,
+                        where: moved
+                          .slice(0, 4)
+                          .map(([b, a]) => `${b.id}: x ${b.x}→${a.x}, w ${b.w}→${a.w}, h ${b.h}→${a.h}`),
+                      });
+                    }
+                    const afterIssues = await page.evaluate(inspectPage, { fit: !!route.fit, isMobile });
+                    for (const f of afterIssues)
+                      local.push({ ...f, detail: `[after switching to ${other}] ${f.detail}` });
+                    await page.evaluate((l) => window.__fw?.setLocale(l), locale);
+                    await page.waitForTimeout(150);
+                  }
+                }
+                if (themes.length > 1 && theme === themes[0] && locale === locales[0]) {
+                  const before = await page.evaluate(stableRects);
+                  const ok = await page.evaluate(
+                    (t) => (window.__fw ? (window.__fw.setTheme(t), true) : false),
+                    themes[1],
+                  );
+                  if (ok) {
+                    await page.waitForTimeout(250);
+                    const after = await page.evaluate(stableRects);
+                    const moved = before
+                      .map((b, i) => [b, after[i]])
+                      .filter(
+                        ([b, a]) =>
+                          a &&
+                          (Math.abs(b.x - a.x) > 1 || Math.abs(b.y - a.y) > 1 || Math.abs(b.w - a.w) > 1),
+                      );
+                    if (moved.length)
+                      local.push({
+                        check: 'theme-shift',
+                        detail: `Switching theme moves ${moved.length} element(s) (themes should only change colours)`,
+                        where: moved
+                          .slice(0, 3)
+                          .map(([b, a]) => `${b.id}: x ${b.x}→${a.x}, y ${b.y}→${a.y}, w ${b.w}→${a.w}`),
+                      });
+                    await page.evaluate((t) => window.__fw?.setTheme(t), theme);
+                  }
+                }
+                // Dialogs, menus and drawers opened by [data-qa-open] triggers.
+                if (runOpen && locale === locales[0]) {
+                  const triggers = await page.$$eval('[data-qa-open]', (els) =>
+                    els
+                      .filter((e) => e.getBoundingClientRect().width > 0)
+                      .map((e) => e.getAttribute('data-qa-open')),
+                  );
+                  for (const name of [...new Set(triggers)]) {
+                    const sub = [];
+                    try {
+                      await page.click(`[data-qa-open="${name}"]`, { timeout: 3000 });
+                      await page.waitForTimeout(400);
+                      const scope = (await page.$(`[data-qa="${name}"]`))
+                        ? `[data-qa="${name}"]`
+                        : '[role=dialog], [role=menu]';
+                      sub.push(...(await page.evaluate(inspectPage, { fit: false, isMobile, scope })));
+                      if (await page.$(scope))
+                        sub.push(
+                          ...(await page.evaluate(inspectPage, { fit: false, isMobile })).filter((f) =>
+                            ['horizontal-scroll', 'stray-page-scroll'].includes(f.check),
+                          ),
+                        );
+                      else
+                        sub.push({
+                          check: 'open-failed',
+                          detail: `Clicked [data-qa-open="${name}"] but no [data-qa="${name}"], dialog or menu appeared`,
+                        });
+                      if (theme === themes[0]) sub.push(...(await checkForms(page, scope)));
+                      await page.keyboard.press('Escape');
+                      await page.waitForTimeout(250);
+                    } catch (err) {
+                      sub.push({
+                        check: 'open-failed',
+                        detail: `Could not open [data-qa-open="${name}"]: ${String(err.message).split('\n')[0]}`,
+                      });
+                    }
+                    add({ ...where, state: `open:${name}` }, sub);
+                  }
+                }
+                if (theme === themes[0] && locale === locales[0])
+                  local.push(...(await checkForms(page, null)));
+              }
+            } catch (err) {
+              local.push({ check: 'load-failed', detail: String(err.message).split('\n')[0].slice(0, 200) });
+            }
+            add(where, local);
+            tick(`${route.path} · ${route.role ?? 'guest'} · ${viewport} · ${theme} · ${locale}`, local);
+            await ctx.close();
+          }
+        }
+      }
+    }
+
+    // 2. Mock scenarios: every data state must render the shared state component.
+    if (runScenarios) {
+      const scenarioViewports = (cfg.scenarioViewports ?? ['mobile', 'desktop']).filter((v) =>
+        viewports.includes(v),
+      );
+      for (const route of routes.filter((r) => r.scenarios !== false && r.role)) {
+        for (const scenario of cfg.scenarios) {
+          for (const viewport of scenarioViewports) {
+            const where = {
+              route: route.path,
+              role: route.role,
+              viewport,
+              theme: themes[0],
+              locale: locales[0],
+              state: `scenario:${scenario}`,
+            };
+            const local = [];
+            const ctx = await newContext(browser, cfg, {
+              viewport,
+              theme: themes[0],
+              locale: locales[0],
+              role: route.role,
+            });
+            const page = await ctx.newPage();
+            watch(page, cfg, local, { expectStatus: scenario === 'error' ? [500, 502, 503] : [] });
+            try {
+              await page.goto(urlFor(cfg, route.path, scenario), {
+                waitUntil: 'domcontentloaded',
+                timeout: 45_000,
+              });
+              if (scenario === 'slow') {
+                await page.waitForTimeout(900);
+                const loading = await page.$(
+                  '[role=status], [aria-busy=true], [data-qa=loading], .animate-pulse',
+                );
+                if (!loading)
+                  local.push({
+                    check: 'loading-state-missing',
+                    detail:
+                      'While data is loading (slow scenario) there is no skeleton, spinner or [role=status]',
+                  });
+                await page.waitForTimeout(3200);
+              }
+              await settle(page);
+              // Retries and slow mocks can delay the final state: wait for it before judging.
+              if (scenario === 'empty')
+                await page.waitForSelector('[data-qa=empty-state]', { timeout: 8000 }).catch(() => {});
+              if (scenario === 'error')
+                await page
+                  .waitForSelector('[data-qa=error-state], [data-qa=route-error]', { timeout: 12000 })
+                  .catch(() => {});
+              if (scenario === 'empty' && !(await page.$('[data-qa=empty-state]')) && !route.emptyOk) {
+                local.push({
+                  check: 'state-missing',
+                  detail: 'Empty data, but no shared EmptyState ([data-qa=empty-state]) is shown',
+                });
+              }
+              if (scenario === 'error') {
+                local.push(
+                  ...(
+                    await page.evaluate(inspectPage, {
+                      fit: false,
+                      isMobile: !!cfg.viewports[viewport]?.mobile,
+                    })
+                  ).filter((f) => f.check === 'raw-error-text'),
+                );
+                // Bug reports of errors are expected in this scenario; only the UI matters.
+                for (let i = local.length - 1; i >= 0; i--)
+                  if (
+                    local[i].check === 'console-error' &&
+                    /status of 5\d\d|Response from|ApiError/.test(local[i].detail)
+                  )
+                    local.splice(i, 1);
+                if (!(await page.$('[data-qa=error-state], [data-qa=route-error]'))) {
+                  local.push({
+                    check: 'state-missing',
+                    detail:
+                      'API returns 500, but no shared ErrorState ([data-qa=error-state]) with a retry is shown',
+                  });
+                }
+              }
+              if (['long-text', 'many-rows'].includes(scenario)) {
+                local.push(
+                  ...(await page.evaluate(inspectPage, {
+                    fit: !!route.fit,
+                    isMobile: !!cfg.viewports[viewport]?.mobile,
+                  })),
+                );
+                if (scenario === 'many-rows') local.push(...(await checkGrowth(page)));
+              }
+            } catch (err) {
+              local.push({ check: 'load-failed', detail: String(err.message).split('\n')[0].slice(0, 200) });
+            }
+            add(where, local);
+            tick(`${route.path} · ${route.role} · ${viewport} · scenario:${scenario}`, local);
+            await ctx.close();
+          }
+        }
+      }
+    }
+
+    // 3. Roles that must be denied, and the 404 page.
+    for (const route of routes.filter((r) => r.deny?.length)) {
+      for (const role of route.deny) {
+        const where = {
+          route: route.path,
+          role,
+          viewport: viewports.at(-1),
+          theme: themes[0],
+          locale: locales[0],
+          state: 'denied',
+        };
+        const local = [];
+        const ctx = await newContext(browser, cfg, {
+          viewport: viewports.at(-1),
+          theme: themes[0],
+          locale: locales[0],
+          role,
+        });
+        const page = await ctx.newPage();
+        await page.goto(urlFor(cfg, route.path, 'default'), { waitUntil: 'domcontentloaded' });
+        await settle(page);
+        const denied = await page.$('[data-qa=access-denied]');
+        const onLogin = new URL(page.url()).pathname.startsWith('/login');
+        if (!denied && !onLogin)
+          local.push({
+            check: 'role-not-denied',
+            detail: `Role "${role}" opened ${route.path} and saw its content instead of the access-denied state`,
+          });
+        add(where, local);
+        tick(`${route.path} · denied for ${role}`, local);
+        await ctx.close();
+      }
+    }
+    if (cfg.notFoundPath && !only) {
+      const role = Object.keys(cfg.auth?.sessions ?? {})[0] ?? null;
+      const where = {
+        route: cfg.notFoundPath,
+        role: role ?? 'guest',
+        viewport: viewports.at(-1),
+        theme: themes[0],
+        locale: locales[0],
+        state: '404',
+      };
+      const local = [];
+      const ctx = await newContext(browser, cfg, {
+        viewport: viewports.at(-1),
+        theme: themes[0],
+        locale: locales[0],
+        role,
+      });
+      const page = await ctx.newPage();
+      await page.goto(urlFor(cfg, cfg.notFoundPath, 'default'), { waitUntil: 'domcontentloaded' });
+      await settle(page);
+      if (!(await page.$('[data-qa=not-found]')))
+        local.push({
+          check: 'not-found-missing',
+          detail: `${cfg.notFoundPath} does not show the shared NotFound state ([data-qa=not-found])`,
+        });
+      add(where, local);
+      tick(`${cfg.notFoundPath} · 404`, local);
+      await ctx.close();
+    }
+  } finally {
+    await browser.close();
+    stop();
+  }
+
+  report({ findings, loads, started, viewports, themes, locales });
+}
+
+/** Forms ([data-qa-form]) must refuse an empty submit and letters in number fields. */
+async function checkForms(page, scope) {
+  const out = [];
+  const sel = `${scope ? `${scope} ` : ''}form[data-qa-form]`;
+  const forms = await page.$$(sel);
+  for (const form of forms) {
+    const name = await form.getAttribute('data-qa-form');
+    const submit =
+      (await form.$('[type=submit]')) ??
+      (await page.$(`[type=submit][form="${await form.getAttribute('id')}"]`));
+    if (!submit) continue;
+    const urlBefore = page.url();
+    await submit.click({ timeout: 2000 }).catch(() => {});
+    await page.waitForTimeout(400);
+    const invalid = await form.$$('[aria-invalid=true], [role=alert]');
+    if (page.url() !== urlBefore || (!invalid.length && (await form.isVisible().catch(() => false)))) {
+      out.push({
+        check: 'form-accepts-invalid',
+        detail: `Form "${name}": submitting it empty showed no inline errors (aria-invalid / role=alert)`,
+      });
+      continue;
+    }
+    const numeric = await form.$$('input[type=number], input[inputmode=numeric], input[inputmode=decimal]');
+    for (const input of numeric) {
+      await input.fill('abc').catch(() => {});
+    }
+    if (numeric.length) {
+      await submit.click({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(400);
+      for (const input of numeric) {
+        const bad = await input.getAttribute('aria-invalid');
+        const label =
+          (await input.getAttribute('aria-label')) ?? (await input.getAttribute('name')) ?? 'number field';
+        if (bad !== 'true' && (await input.inputValue().catch(() => '')) === 'abc') {
+          out.push({
+            check: 'form-accepts-invalid',
+            detail: `Form "${name}": "${label}" accepts letters ("abc") without an error`,
+          });
+        }
+        await input.fill('').catch(() => {});
+      }
+    }
+  }
+  return out;
+}
+
+function report({ findings, loads, started, viewports, themes, locales }) {
+  const groups = new Map();
+  for (const f of findings) {
+    const detailKey = ['small-tap-target', 'text-overflow'].includes(f.check)
+      ? ''
+      : f.detail.replace(/\d+(\.\d+)?px/g, 'Npx').replace(/\d+ (API|element)/g, 'N $1');
+    const whereKey = (f.where ?? []).map((w) => w.replace(/\s+".*$/, '')).join(' | ');
+    const key = [
+      f.severity,
+      f.check,
+      f.route,
+      f.state.startsWith('scenario') || f.state.startsWith('open') ? f.state : '',
+      detailKey,
+      whereKey,
+    ].join('§');
+    const g = groups.get(key) ?? {
+      severity: f.severity,
+      check: f.check,
+      route: f.route,
+      state: f.state,
+      detail: f.detail,
+      where: f.where ?? [],
+      seenIn: new Set(),
+      count: 0,
+    };
+    g.seenIn.add(
+      `${f.role}/${f.viewport}/${f.theme}/${f.locale}${f.state === 'default' ? '' : `/${f.state}`}`,
+    );
+    g.count++;
+    groups.set(key, g);
+  }
+  const grouped = [...groups.values()]
+    .map((g) => ({ ...g, seenIn: [...g.seenIn] }))
+    .sort((a, b) =>
+      a.severity === b.severity
+        ? a.route.localeCompare(b.route) || a.check.localeCompare(b.check)
+        : a.severity === 'error'
+          ? -1
+          : 1,
+    );
+  const errors = grouped.filter((g) => g.severity === 'error');
+  const warns = grouped.filter((g) => g.severity !== 'error');
+  const seconds = Math.round((Date.now() - started) / 1000);
+  const result = {
+    ranAt: new Date().toISOString(),
+    seconds,
+    pageLoads: loads,
+    viewports,
+    themes,
+    locales,
+    errors: errors.length,
+    warnings: warns.length,
+    findings: grouped,
+  };
+  writeOut('audit.json', JSON.stringify(result, null, 2));
+  const line = (g) =>
+    `- **${g.check}** · \`${g.route}\`${g.state !== 'default' ? ` · ${g.state}` : ''} · ${g.detail}\n  seen in (${g.seenIn.length}): ${g.seenIn.slice(0, 6).join(', ')}${g.seenIn.length > 6 ? ' …' : ''}` +
+    (g.where.length ? `\n${g.where.map((w) => `  - \`${w}\``).join('\n')}` : '');
+  const md = [
+    `# UI audit — ${result.ranAt}`,
+    '',
+    `${loads} page checks (${viewports.join('/')} × ${themes.join('/')} × ${locales.join('/')}) in ${seconds}s — **${errors.length} errors, ${warns.length} warnings**`,
+    '',
+    '## Errors',
+    errors.length ? errors.map(line).join('\n') : 'None.',
+    '',
+    '## Warnings',
+    warns.length ? warns.map(line).join('\n') : 'None.',
+    '',
+  ].join('\n');
+  writeOut('audit.md', md);
+  console.log(`\n${errors.length} errors, ${warns.length} warnings → qa-report/audit.md`);
+  process.exit(errors.length ? 1 : 0);
+}
+
+/** `--selftest`: plant one of each bug in a fixture page and make sure every check fires. */
+async function selfTest() {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await page.setContent(`<!doctype html><html><body style="margin:0;font:14px sans-serif">
+    <div style="height:860px">stray scroll: body is 16px taller than the screen</div>
+    <div style="width:500px;background:#eee">too wide for a 390px screen</div>
+    <div style="height:300px;overflow:auto"><div style="height:200px;overflow:auto"><div style="height:600px">inner</div></div><div style="height:600px"></div></div>
+    <p style="width:60px;white-space:nowrap;overflow:hidden">a long label that is clipped</p>
+    <div style="position:relative;height:50px"><button style="position:absolute;left:0;top:0;width:80px;height:44px">A</button><button style="position:absolute;left:10px;top:0;width:80px;height:44px">B</button></div>
+    <button style="width:24px;height:24px">x</button>
+    <img src="/does-not-exist.png" style="width:20px;height:20px" alt="">
+    <span>⟦items.missingKey⟧</span>
+    <input placeholder="olivia@untitledui.com">
+    <p>Failed to fetch</p>
+  </body></html>`);
+  await page.waitForTimeout(300);
+  const found = new Set(
+    (await page.evaluate(inspectPage, { fit: false, isMobile: true })).map((f) => f.check),
+  );
+  const fitFound = new Set(
+    (await page.evaluate(inspectPage, { fit: true, isMobile: true })).map((f) => f.check),
+  );
+  await page.setContent(`<!doctype html><html><body style="margin:0"><div id="list"></div><script>
+    const add = () => { for (let i = 0; i < 20; i++) { const d = document.createElement('div'); d.style.height = '40px'; d.textContent = 'row'; list.appendChild(d); } };
+    add(); add(); addEventListener('scroll', () => { if (innerHeight + scrollY >= document.documentElement.scrollHeight - 5) add(); });
+  </script></body></html>`);
+  const growth = new Set((await checkGrowth(page)).map((f) => f.check));
+  await page.setContent(
+    `<!doctype html><html><body><form data-qa-form="t" onsubmit="event.preventDefault()"><input inputmode="numeric" name="qty"><button type="submit">Save</button></form></body></html>`,
+  );
+  const forms = new Set((await checkForms(page, null)).map((f) => f.check));
+  await browser.close();
+  const expected = [
+    [found, 'horizontal-scroll'],
+    [found, 'nested-scroll'],
+    [found, 'text-overflow'],
+    [found, 'overlap'],
+    [found, 'small-tap-target'],
+    [found, 'broken-image'],
+    [found, 'raw-i18n-key'],
+    [found, 'sample-text'],
+    [found, 'raw-error-text'],
+    [fitFound, 'page-scroll-on-fit-page'],
+    [growth, 'page-keeps-growing'],
+    [forms, 'form-accepts-invalid'],
+  ];
+  let ok = true;
+  for (const [set, check] of expected) {
+    const hit = set.has(check);
+    ok &&= hit;
+    console.log(`${hit ? '✓' : '✗ MISSED'} ${check}`);
+  }
+  process.exit(ok ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(2);
+});

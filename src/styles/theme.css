@@ -1,0 +1,164 @@
+/*
+ * THE single design file. Every colour, type size, radius, shadow and breakpoint lives here.
+ * Phase 1 (fe-extract) replaces the primitive values and token names with the Figma variables.
+ * Components use semantic utilities only: bg-surface, text-fg, text-muted, border-border, bg-primary...
+ * The stock Tailwind palette and type scale are switched off below on purpose, so `bg-blue-500`
+ * or `text-sm` fail to style anything and the static check flags them.
+ */
+@import 'tailwindcss';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* 1. Primitive palette — raw values from Figma. Only semantic tokens below may use them. */
+:root {
+  --p-white: #ffffff;
+  --p-gray-50: #f7f8fa;
+  --p-gray-100: #eef0f3;
+  --p-gray-200: #dfe3e8;
+  --p-gray-300: #c6ccd4;
+  --p-gray-400: #9aa3ae;
+  --p-gray-600: #5b6472;
+  --p-gray-700: #3a414c;
+  --p-gray-800: #262b33;
+  --p-gray-850: #1b1f25;
+  --p-gray-900: #15181d;
+  --p-gray-950: #0c0e12;
+  --p-brand-400: #7c75f2;
+  --p-brand-500: #4f46e5;
+  --p-brand-600: #4338ca;
+  --p-red-400: #f87171;
+  --p-red-600: #dc2626;
+  --p-green-400: #4ade80;
+  --p-green-600: #16a34a;
+  --p-amber-400: #fbbf24;
+  --p-amber-600: #d97706;
+}
+
+/* 2. Semantic tokens — light mode (default). */
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --surface-page: var(--p-gray-50);
+  --surface: var(--p-white);
+  --surface-sunken: var(--p-gray-100);
+  --border: var(--p-gray-200);
+  --border-strong: var(--p-gray-300);
+  --text: var(--p-gray-900);
+  --text-muted: var(--p-gray-600);
+  --text-subtle: var(--p-gray-400);
+  --primary: var(--p-brand-500);
+  --primary-hover: var(--p-brand-600);
+  --on-primary: var(--p-white);
+  --danger: var(--p-red-600);
+  --danger-solid: var(--p-red-600);
+  --success: var(--p-green-600);
+  --warning: var(--p-amber-600);
+  --focus: var(--p-brand-400);
+  --overlay: rgb(12 14 18 / 0.5);
+}
+
+/* 2b. Dark mode — overrides only. Components never know which mode is on. */
+[data-theme='dark'] {
+  color-scheme: dark;
+  --surface-page: var(--p-gray-950);
+  --surface: var(--p-gray-900);
+  --surface-sunken: var(--p-gray-850);
+  --border: var(--p-gray-800);
+  --border-strong: var(--p-gray-700);
+  --text: var(--p-gray-50);
+  --text-muted: var(--p-gray-400);
+  --text-subtle: var(--p-gray-600);
+  --primary: var(--p-brand-500);
+  --primary-hover: var(--p-brand-600);
+  --on-primary: var(--p-white);
+  --danger: var(--p-red-400);
+  --danger-solid: var(--p-red-600);
+  --success: var(--p-green-400);
+  --warning: var(--p-amber-400);
+  --focus: var(--p-brand-400);
+  --overlay: rgb(0 0 0 / 0.6);
+}
+
+/* 3. Tailwind theme — only tokens exist as utilities. */
+@theme inline {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-page: var(--surface-page);
+  --color-surface: var(--surface);
+  --color-sunken: var(--surface-sunken);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-muted: var(--text-muted);
+  --color-subtle: var(--text-subtle);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-on-primary: var(--on-primary);
+  --color-danger: var(--danger);
+  --color-danger-solid: var(--danger-solid);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-focus: var(--focus);
+  --color-overlay: var(--overlay);
+
+  --text-*: initial;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 18px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-title: 16px;
+  --text-title--line-height: 24px;
+  --text-heading: 20px;
+  --text-heading--line-height: 28px;
+  --text-display: 28px;
+  --text-display--line-height: 36px;
+
+  --font-sans:
+    'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  --shadow-*: initial;
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.06), 0 1px 3px rgb(16 24 40 / 0.08);
+  --shadow-overlay: 0 12px 32px rgb(16 24 40 / 0.18);
+
+  /* Layout tokens used by the app shell. */
+  --container-page: 1440px;
+  --spacing-sidebar: 240px;
+  --spacing-topbar: 56px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--surface-page);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

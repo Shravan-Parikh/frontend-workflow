@@ -1,0 +1,12 @@
+node_modules
+dist
+*.local
+.env
+.env.*.local
+.DS_Store
+qa-report/
+test-results/
+playwright-report/
+# Figma reference PNGs can be large; keep them out of git unless the team decides otherwise.
+design-ref/png/*.png
+.env.local

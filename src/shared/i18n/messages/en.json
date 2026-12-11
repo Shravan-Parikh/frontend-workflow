@@ -1,0 +1,94 @@
+{
+  "app": {
+    "skipToContent": "Skip to content"
+  },
+  "nav": {
+    "menu": "Open menu",
+    "closeMenu": "Close menu",
+    "items": "Items",
+    "signOut": "Sign out",
+    "theme": "Theme",
+    "language": "Language"
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "auth": {
+    "title": "Sign in",
+    "subtitle": "Use your work account to continue.",
+    "username": "Username",
+    "password": "Password",
+    "submit": "Sign in",
+    "invalid": "Wrong username or password.",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password"
+  },
+  "common": {
+    "retry": "Try again",
+    "cancel": "Cancel",
+    "save": "Save",
+    "delete": "Delete",
+    "search": "Search",
+    "close": "Close",
+    "loading": "Loading…",
+    "actions": "Actions",
+    "backHome": "Go to home"
+  },
+  "errors": {
+    "network": "Can't reach the server. Check your connection and try again.",
+    "unauthorized": "Your session has ended. Please sign in again.",
+    "forbidden": "You don't have access to this.",
+    "not_found": "We couldn't find what you were looking for.",
+    "conflict": "This was changed by someone else. Reload and try again.",
+    "validation": "Some details need fixing.",
+    "server": "Something went wrong on our side. Please try again.",
+    "bad_response": "We got an unexpected response. Please try again.",
+    "unknown": "Something went wrong. Please try again.",
+    "loadTitle": "Couldn't load this",
+    "pageCrashed": "This page ran into a problem."
+  },
+  "states": {
+    "notFoundTitle": "Page not found",
+    "notFoundBody": "The page you opened doesn't exist or has moved.",
+    "deniedTitle": "No access",
+    "deniedBody": "Your role can't open this page. Ask an admin if you need it."
+  },
+  "items": {
+    "title": "Items",
+    "add": "Add item",
+    "searchPlaceholder": "Search by name or code",
+    "emptyTitle": "No items yet",
+    "emptyBody": "Items you add will show up here.",
+    "noMatchTitle": "No items match \"{query}\"",
+    "noMatchBody": "Try a different name or code.",
+    "count": "{count} items",
+    "colName": "Name",
+    "colCode": "Code",
+    "colQuantity": "Quantity",
+    "colWeight": "Weight range (kg)",
+    "colStatus": "Status",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "formTitle": "Add item",
+    "fieldName": "Name",
+    "fieldNameHint": "As operators will see it",
+    "fieldCode": "Code",
+    "fieldCodeHint": "e.g. RM-1042",
+    "fieldQuantity": "Quantity",
+    "fieldMinWeight": "Min weight (kg)",
+    "fieldMaxWeight": "Max weight (kg)",
+    "created": "Item added",
+    "deleted": "Item deleted",
+    "confirmDeleteTitle": "Delete {name}?",
+    "confirmDeleteBody": "This can't be undone.",
+    "errRequired": "Required",
+    "errTooLong": "Use {max} characters or fewer",
+    "errNumber": "Enter a number",
+    "errWhole": "Enter a whole number",
+    "errMin": "Must be {min} or more",
+    "errMinMax": "Min weight must not be more than max weight",
+    "errCodeFormat": "Use letters, numbers and dashes"
+  }
+}
