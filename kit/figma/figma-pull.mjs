@@ -267,62 +267,120 @@ const viewportClass = (w) => (w <= 480 ? 'mobile' : w <= 900 ? 'tablet' : w <= 1
 
 // --------------------------------------------------------------- main ---
 
+const FRAME_TYPES = ['FRAME', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'GROUP'];
+const argVal = (f) => {
+  const i = argv.indexOf(f);
+  return i >= 0 ? argv[i + 1] : undefined;
+};
+
+/** Every frame under the given nodes, descending through sections (nested too). */
+async function framesUnder(fileKey, roots) {
+  const out = [];
+  let queue = roots;
+  while (queue.length) {
+    const next = [];
+    for (let i = 0; i < queue.length; i += 40) {
+      const chunk = queue.slice(i, i + 40);
+      const res = await api(
+        `/files/${fileKey}/nodes?ids=${encodeURIComponent(chunk.map((t) => t.id).join(','))}&depth=1`,
+      );
+      for (const t of chunk) {
+        const n = res.nodes[t.id]?.document;
+        if (!n) continue;
+        if (n.type === 'CANVAS' || n.type === 'SECTION') {
+          const section = n.type === 'SECTION' ? [t.section, n.name].filter(Boolean).join(' / ') : t.section;
+          for (const c of n.children ?? [])
+            next.push({ id: c.id, page: t.page, section, type: c.type, name: c.name, w: round(c.absoluteBoundingBox?.width ?? 0), h: round(c.absoluteBoundingBox?.height ?? 0) });
+        } else if (FRAME_TYPES.includes(n.type))
+          out.push({ id: n.id, page: t.page, section: t.section ?? null, name: n.name, type: n.type, w: round(n.absoluteBoundingBox?.width ?? 0), h: round(n.absoluteBoundingBox?.height ?? 0) });
+      }
+    }
+    queue = next;
+  }
+  return out;
+}
+
+/**
+ * Scope. A link with a node-id is a pointer INTO the design, not the scope of the job: by default the
+ * whole page holding that node is pulled (every section, every frame), and the whole file is indexed
+ * so intake can see every other page. Narrower or wider only on purpose:
+ *   --scope link   only the linked node(s)          --scope file   every page of the file
+ *   --page "<name>" (repeatable) add a page         --index-only   write file-index.json, pull nothing
+ */
 async function pull(links) {
   fs.mkdirSync(path.join(REF, 'frames'), { recursive: true });
+  const scope = argVal('--scope') ?? 'page';
+  const extraPages = argv.flatMap((a, i) => (argv[i - 1] === '--page' ? [a] : []));
+  const refresh = has('--refresh');
   const inventory = fs.existsSync(path.join(REF, 'inventory.json'))
     ? JSON.parse(fs.readFileSync(path.join(REF, 'inventory.json'), 'utf8'))
     : { frames: [] };
   const byId = new Map(inventory.frames.map((f) => [`${f.fileKey}:${f.id}`, f]));
-  const allFlows = [];
-  const allCounts = {};
-  const sampleTexts = new Set();
   const usedSlugs = new Set(inventory.frames.map((f) => f.slug));
+  const fileIndex = { indexedAt: new Date().toISOString(), files: [] };
 
   for (const link of links) {
     const { fileKey, nodeId } = parseFigmaUrl(link);
-    console.log(`\n▸ ${fileKey}${nodeId ? ` node ${nodeId}` : ''}`);
-    // Find the frames: a link to a page/section → its top-level frames; a link to a frame → that frame;
-    // no node → every top-level frame on every page.
+    console.log(`\n▸ ${fileKey}${nodeId ? ` node ${nodeId}` : ''} (scope: ${scope})`);
     const meta = await api(`/files/${fileKey}?depth=2`);
-    console.log(`  file "${meta.name}", ${meta.document.children.length} page(s)`);
-    let targets = [];
-    if (!nodeId) {
-      for (const page of meta.document.children)
-        for (const f of page.children ?? []) targets.push({ id: f.id, page: page.name });
-    } else {
-      const head = await api(`/files/${fileKey}/nodes?ids=${encodeURIComponent(nodeId)}&depth=1`);
-      const n = head.nodes[nodeId]?.document;
-      if (!n) throw new Error(`Node ${nodeId} not found in ${fileKey}`);
-      const pageOf =
-        meta.document.children.find((p) => p.id === nodeId || p.children?.some((c) => c.id === nodeId))
-          ?.name ?? '';
-      if (n.type === 'CANVAS' || n.type === 'SECTION')
-        targets = (n.children ?? []).map((c) => ({ id: c.id, page: n.type === 'CANVAS' ? n.name : pageOf }));
-      else targets = [{ id: nodeId, page: pageOf }];
-    }
-    // Sections on a page hold frames too.
-    const expanded = [];
-    for (let i = 0; i < targets.length; i += 40) {
-      const ids = targets.slice(i, i + 40).map((t) => t.id);
-      const res = await api(`/files/${fileKey}/nodes?ids=${encodeURIComponent(ids.join(','))}&depth=1`);
-      for (const t of targets.slice(i, i + 40)) {
-        const n = res.nodes[t.id]?.document;
-        if (!n) continue;
-        if (n.type === 'SECTION')
-          for (const c of n.children ?? []) expanded.push({ id: c.id, page: t.page, section: n.name });
-        else if (['FRAME', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'GROUP'].includes(n.type))
-          expanded.push(t);
-      }
-    }
-    console.log(`  ${expanded.length} frame(s)`);
+    const pages = meta.document.children;
+    console.log(`  file "${meta.name}", ${pages.length} page(s): ${pages.map((p) => p.name).join(' · ')}`);
 
-    // Full trees, in batches, with geometry.
+    // 1. Index the whole file: every page, every section, every frame (names and sizes only).
+    const all = await framesUnder(
+      fileKey,
+      pages.map((p) => ({ id: p.id, page: p.name })),
+    );
+    const pageOfNode = nodeId
+      ? (pages.find((p) => p.id === nodeId || p.children?.some((c) => c.id === nodeId))?.name ??
+        all.find((f) => f.id === nodeId)?.page)
+      : null;
+    fileIndex.files.push({
+      fileKey,
+      name: meta.name,
+      linkedNode: nodeId,
+      linkedPage: pageOfNode ?? null,
+      pages: pages.map((p) => {
+        const frames = all.filter((f) => f.page === p.name);
+        return {
+          name: p.name,
+          id: p.id,
+          frames: frames.length,
+          sections: [...new Set(frames.map((f) => f.section).filter(Boolean))],
+          list: frames.map(({ id, section, name, type, w, h }) => ({ id, section, name, type, w, h })),
+        };
+      }),
+    });
+    for (const p of fileIndex.files.at(-1).pages)
+      console.log(`  ${p.name === pageOfNode ? '★' : ' '} ${p.name}: ${p.frames} frame(s), ${p.sections.length} section(s)`);
+    if (has('--index-only')) continue;
+
+    // 2. What to pull.
+    let targets;
+    if (scope === 'file') targets = all;
+    else if (scope === 'link' && nodeId) {
+      const n = (await api(`/files/${fileKey}/nodes?ids=${encodeURIComponent(nodeId)}&depth=1`)).nodes[nodeId]?.document;
+      if (!n) throw new Error(`Node ${nodeId} not found in ${fileKey}`);
+      targets = FRAME_TYPES.includes(n.type)
+        ? all.filter((f) => f.id === nodeId).concat(all.some((f) => f.id === nodeId) ? [] : [{ id: nodeId, page: pageOfNode, name: n.name }])
+        : await framesUnder(fileKey, [{ id: nodeId, page: pageOfNode }]);
+    } else {
+      const wanted = new Set([...(pageOfNode ? [pageOfNode] : pages.map((p) => p.name)), ...extraPages]);
+      targets = all.filter((f) => wanted.has(f.page));
+    }
+    const todo = targets.filter((t) => {
+      const ex = byId.get(`${fileKey}:${t.id}`);
+      return refresh || !ex || !fs.existsSync(path.join(REF, ex.spec));
+    });
+    console.log(`  ${targets.length} frame(s) in scope, ${targets.length - todo.length} already pulled, ${todo.length} to pull`);
+
+    // 3. Full trees, in batches, with geometry (3 batches at a time).
     const fresh = [];
-    for (let i = 0; i < expanded.length; i += 10) {
-      const batch = expanded.slice(i, i + 10);
-      const res = await api(
-        `/files/${fileKey}/nodes?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}`,
-      );
+    const batches = [];
+    for (let i = 0; i < todo.length; i += 8) batches.push(todo.slice(i, i + 8));
+    let done = 0;
+    const runBatch = async (batch) => {
+      const res = await api(`/files/${fileKey}/nodes?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}`);
       for (const t of batch) {
         const entry = res.nodes[t.id];
         const n = entry?.document;
@@ -342,17 +400,21 @@ async function pull(links) {
         fs.writeFileSync(
           path.join(REF, 'frames', `${s}.json`),
           JSON.stringify(
-            { frame: n.name, id: n.id, fileKey, page: t.page, section: t.section, spec },
+            {
+              frame: n.name,
+              id: n.id,
+              fileKey,
+              page: t.page,
+              section: t.section ?? null,
+              spec,
+              _counts: ctx.counts,
+              _texts: ctx.texts,
+              _flows: ctx.flows,
+            },
             null,
             1,
           ),
         );
-        for (const [kind, vals] of Object.entries(ctx.counts)) {
-          allCounts[kind] ??= {};
-          for (const [v, c] of Object.entries(vals)) allCounts[kind][v] = (allCounts[kind][v] ?? 0) + c;
-        }
-        for (const txt of ctx.texts) sampleTexts.add(txt);
-        allFlows.push(...ctx.flows.map((f) => ({ ...f, fileKey })));
         const w = round(n.absoluteBoundingBox?.width ?? 0);
         const h = round(n.absoluteBoundingBox?.height ?? 0);
         const row = {
@@ -373,27 +435,42 @@ async function pull(links) {
         };
         byId.set(`${fileKey}:${n.id}`, row);
         fresh.push(row);
-        process.stdout.write(`  ✓ ${n.name} (${w}×${h})\n`);
+      }
+      done += batch.length;
+      process.stdout.write(`  specs ${done}/${todo.length}\n`);
+    };
+    for (let i = 0; i < batches.length; i += 3) {
+      await Promise.all(batches.slice(i, i + 3).map(runBatch));
+      // Save as we go, so a stopped pull resumes where it was.
+      if (i % 30 === 0) {
+        inventory.frames = [...byId.values()];
+        fs.writeFileSync(path.join(REF, 'inventory.json'), JSON.stringify(inventory, null, 1));
       }
     }
 
-    if (!has('--no-png') && fresh.length) {
+    // 4. PNGs (also for frames pulled earlier whose PNG is missing), image fills, marked exports.
+    if (!has('--no-png')) {
       fs.mkdirSync(path.join(REF, 'png'), { recursive: true });
-      for (let i = 0; i < fresh.length; i += 20) {
-        const batch = fresh.slice(i, i + 20);
+      const inScope = new Set(targets.map((t) => t.id));
+      const needPng = [...byId.values()].filter(
+        (f) => f.fileKey === fileKey && inScope.has(f.id) && (refresh || !fs.existsSync(path.join(REF, 'png', f.png))),
+      );
+      for (let i = 0; i < needPng.length; i += 20) {
+        const batch = needPng.slice(i, i + 20);
         const res = await api(
           `/images/${fileKey}?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}&format=png&scale=2`,
+        ).catch((e) => (console.log(`  ! png batch: ${e.message}`), {}));
+        await Promise.all(
+          batch.map((b) =>
+            res.images?.[b.id]
+              ? download(res.images[b.id], path.join(REF, 'png', b.png)).catch((e) =>
+                  console.log(`  ! png ${b.name}: ${e.message}`),
+                )
+              : null,
+          ),
         );
-        for (const b of batch) {
-          const url = res.images?.[b.id];
-          if (url)
-            await download(url, path.join(REF, 'png', b.png)).catch((e) =>
-              console.log(`  ! png ${b.name}: ${e.message}`),
-            );
-        }
+        process.stdout.write(`  png ${Math.min(i + 20, needPng.length)}/${needPng.length}\n`);
       }
-      console.log(`  PNGs → design-ref/png/`);
-      // Image fills and designer-marked exports.
       const refs = new Set(fresh.flatMap((f) => f.images));
       if (refs.size) {
         const fills = await api(`/files/${fileKey}/images`);
@@ -423,12 +500,32 @@ async function pull(links) {
     }
   }
 
-  // Resolve flow destinations to frame names.
+  fs.writeFileSync(path.join(REF, 'file-index.json'), JSON.stringify(fileIndex, null, 1));
+  if (has('--index-only')) {
+    console.log('\nWrote design-ref/file-index.json (every page / section / frame). Nothing pulled (--index-only).');
+    return;
+  }
+
+  // Totals are rebuilt from every frame file, so a resumed or partial pull still gives complete tokens/flows.
+  inventory.frames = [...byId.values()];
+  inventory.pulledAt = new Date().toISOString();
+  const allFlows = [];
+  const allCounts = {};
+  const sampleTexts = new Set();
+  for (const f of inventory.frames) {
+    const p = path.join(REF, f.spec);
+    if (!fs.existsSync(p)) continue;
+    const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+    for (const [kind, vals] of Object.entries(j._counts ?? {})) {
+      allCounts[kind] ??= {};
+      for (const [v, c] of Object.entries(vals)) allCounts[kind][v] = (allCounts[kind][v] ?? 0) + c;
+    }
+    for (const t of j._texts ?? []) sampleTexts.add(t);
+    allFlows.push(...(j._flows ?? []).map((x) => ({ ...x, fileKey: f.fileKey })));
+  }
   const nameOf = (fileKey, id) =>
     byId.get(`${fileKey}:${id}`)?.name ?? `(node ${id}, not in the pulled frames)`;
   const flows = allFlows.map((f) => ({ ...f, to: nameOf(f.fileKey, f.to) }));
-  inventory.frames = [...byId.values()];
-  inventory.pulledAt = new Date().toISOString();
   fs.writeFileSync(path.join(REF, 'inventory.json'), JSON.stringify(inventory, null, 1));
   fs.writeFileSync(path.join(REF, 'flows.json'), JSON.stringify(flows, null, 1));
   const sorted = Object.fromEntries(

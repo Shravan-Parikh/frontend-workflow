@@ -4,10 +4,10 @@
 
 | Phase | Status | Started | Finished | Notes |
 |---|---|---|---|---|
-| 0 Intake | ⏳ | | | frames: ? · screens: ? · source: figma-rest / figma-mcp / prototype |
+| 0 Intake | ⏳ | | | pages: ? (pulled: ?) · frames: ? · screens: ? · roles/areas: ? · source: figma-rest / figma-mcp / prototype |
 | 1 Questions | | | | designer: ? Qs · developer: ? Qs · answered: ? |
 | 2 Foundation | | | | |
-| 3 Build | | | | screens done: ?/? |
+| 3 Build | | | | screens done: ?/? · coverage: ?% (missing ?) |
 | 4 Gate | | | | page checks: ? · errors: ? · pixel: ? |
 | 5 Handoff | | | | hosting: ? · dev review rounds: ? |
 | 6 QA | | | | bugs: ? · gate missed: ? · checks added: ? |

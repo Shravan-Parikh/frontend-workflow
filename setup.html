@@ -402,6 +402,14 @@
               ><input type="text" id="apiBase" placeholder="/api or https://…" />
             </div>
           </div>
+          <label for="apiSource">Existing backend or frontend code to read the API from (repo path or URL, one per line)</label>
+          <textarea
+            id="apiSource"
+            placeholder="~/code/my-backend  or  ~/code/old-frontend (its api/ or services/ folder)  or  a git URL"
+          ></textarea>
+          <p class="hint">
+            If an API already exists, Claude reads the real endpoints and fields from here instead of designing a contract.
+          </p>
         </section>
 
         <section>
@@ -565,6 +573,7 @@
             docs: lines($('apiDocs').value),
             status: $('apiStatus').value,
             baseUrl: $('apiBase').value.trim(),
+            source: lines($('apiSource').value),
           },
           roles: [...$('roles').querySelectorAll('.role')]
             .map((r) => {
@@ -604,6 +613,7 @@
 1. Read CLAUDE.md and START-HERE.md.
 2. Save the JSON below, exactly, as project.config.json (overwrite the example).
 3. Start Phase 0 with the fe-intake skill. Follow the phases in order, keep PROGRESS.md updated, and do not write app code until the designer and developer question lists are answered.
+4. Scope is the whole design: every role, every screen and flow on the Figma page(s) these links point into — a link to one frame is only where to start looking. Don't stop until the full gate (including Figma coverage) passes.
 
 Figma access: ${access}
 
@@ -647,6 +657,7 @@ ${JSON.stringify(c, null, 2)}
         $('apiDocs').value = (c.api?.docs ?? []).join('\n');
         $('apiStatus').value = c.api?.status ?? 'not-started';
         $('apiBase').value = c.api?.baseUrl ?? '';
+        $('apiSource').value = (c.api?.source ?? []).join('\n');
         (c.roles?.length ? c.roles.map((r) => [r.name, r.description]) : ROLE_DEFAULTS).forEach(([n, d]) =>
           roleRow(n, d),
         );

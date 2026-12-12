@@ -21,6 +21,9 @@ Always cover, where they apply:
 7. **Assets**: logos/illustrations not exportable, icons with no lucide match, fonts not on Google Fonts (licence/files).
 8. **Scroll**: which areas scroll (whole page vs panel vs table), sticky headers/footers, fit-to-screen pages.
 
+9. **Contrast**: Figma colours that fail WCAG AA. Default: ship the exact Figma colour and list it here; never change a colour without the designer's answer.
+10. **Missing screens** the flows need but Figma lacks (detail pages, success states). Default: built from the design system and listed in `docs/NOT-IN-FIGMA.md`.
+
 Keep it tight: no question whose answer is visible in the specs. Typically 10–30 questions.
 
 When you finish, tell the developer the file is ready and that it can be sent to the designer as is. Then **immediately** load `ask-developer` (both lists can be answered in parallel). Don't start building.

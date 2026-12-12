@@ -11,3 +11,5 @@ Filled by `npm run figma:pull` (or the Figma MCP / prototype capture in `fe-inta
 | `flows.json` | Prototype links: element → destination frame |
 | `assets/` | Image fills and nodes marked for export |
 | `frames.json` | Frame → route/role/viewport/state map for `npm run qa:pixel` |
+| `file-index.json` | Every page → section → frame of the whole Figma file (names, sizes) |
+| `coverage.json` | Frames not pixel-mapped: `route:` / `same-as:` / `component` / `not-a-screen: why` / `descoped: <decision id>` (`npm run qa:coverage`) |

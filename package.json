@@ -23,7 +23,15 @@
     "qa:selftest": "node kit/gate/audit.mjs --selftest",
     "qa:gate": "node kit/gate/gate.mjs",
     "qa:gate:quick": "node kit/gate/gate.mjs --quick",
-    "figma:pull": "node kit/figma/figma-pull.mjs"
+    "figma:pull": "node kit/figma/figma-pull.mjs",
+    "figma:index": "node kit/figma/figma-pull.mjs --index-only",
+    "parts": "node kit/merge-parts.mjs",
+    "qa:coverage": "node kit/gate/coverage.mjs",
+    "predev": "node kit/merge-parts.mjs",
+    "prebuild": "node kit/merge-parts.mjs",
+    "prebuild:demo": "node kit/merge-parts.mjs",
+    "demo:serve": "node kit/deploy/demo-server.mjs",
+    "qa:compare": "node kit/compare/compare.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

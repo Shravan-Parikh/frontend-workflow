@@ -23,8 +23,13 @@
  * Writes: qa-report/audit.json and qa-report/audit.md. Exit 1 when any error-level finding exists.
  */
 import AxeBuilder from '@axe-core/playwright';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { ensureServer, loadConfig, newContext, parseArgs, urlFor, writeOut } from './lib.mjs';
+import { ensureServer, loadConfig, newContext, OUT_DIR, parseArgs, ROOT, urlFor, writeOut } from './lib.mjs';
 
 const args = parseArgs();
 
@@ -218,7 +223,10 @@ function inspectPage({ fit, isMobile, scope }) {
         'button, a[href], input:not([type=hidden]), select, textarea, [role=button], [role=tab], [role=switch], [role=checkbox]',
       ) && visible(el),
   );
+  // While a modal dialog is open, everything outside it is inert: only the dialog's controls count.
+  const modal = document.querySelector('[role=dialog][data-state=open], [role=alertdialog][data-state=open]');
   const onScreen = controls.filter((el) => {
+    if (modal && !modal.contains(el)) return false;
     const v = visibleRect(el);
     return v.width > 2 && v.height > 2;
   });
@@ -257,7 +265,17 @@ function inspectPage({ fit, isMobile, scope }) {
     }
     const el = onScreen[i];
     // A control that is covered by something else at its centre can't be tapped.
-    if (!topmost(el) && !el.closest('[aria-hidden=true]')) {
+    // A floating control (FAB) may cover a row at rest; that's fine if the row can scroll clear of it.
+    const scrollsClear = (node) => {
+      const root = document.querySelector('[data-scroll-root]');
+      if (!root) return false;
+      const before = root.scrollTop;
+      node.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const ok = topmost(node);
+      root.scrollTop = before;
+      return ok;
+    };
+    if (!topmost(el) && !el.closest('[aria-hidden=true]') && !scrollsClear(el)) {
       const r = el.getBoundingClientRect();
       const cover = document.elementFromPoint(
         Math.min(vw - 1, r.left + r.width / 2),
@@ -340,6 +358,42 @@ function inspectPage({ fit, isMobile, scope }) {
   if (rawError)
     out.push({ check: 'raw-error-text', detail: `Raw technical text on screen: "${rawError[0]}"` });
 
+  // Lists the user navigates (RM-PM run 1, QA #2): every item of a [data-qa=list] is, or holds, a link/button.
+  for (const list of root.querySelectorAll('[data-qa=list]')) {
+    const items = [...list.children].filter((c) => c.tagName !== 'TEMPLATE' && visible(c)).slice(0, 30);
+    for (const item of items) {
+      const tappable =
+        item.matches('a[href], button, [role=button], [role=link]') ||
+        item.querySelector('a[href], button, [role=button], [role=link]') ||
+        item.closest('a[href], [role=link]');
+      if (!tappable) {
+        out.push({
+          check: 'item-not-tappable',
+          detail: 'A list item cannot be tapped (no link or button opens it)',
+          where: [describe(item)],
+        });
+        break;
+      }
+    }
+  }
+  // Toasts (RM-PM run 1, QA #9): bottom third of the screen, never over the page bar, one at a time.
+  const toasts = [...document.querySelectorAll('[data-qa=toast]')].filter(visible);
+  if (toasts.length > 1)
+    out.push({
+      check: 'toast-position',
+      detail: `${toasts.length} toasts on screen at once`,
+      where: toasts.map((t) => describe(t)),
+    });
+  const bar = document.querySelector('[data-qa=page-bar]')?.getBoundingClientRect();
+  for (const t of toasts) {
+    const r = t.getBoundingClientRect();
+    if (r.top < vh * 0.55 || (bar && r.top < bar.bottom))
+      out.push({
+        check: 'toast-position',
+        detail: 'Toast is not at the bottom of the screen',
+        where: [describe(t)],
+      });
+  }
   return out;
 }
 
@@ -395,6 +449,14 @@ async function checkGrowth(page) {
     await page.waitForTimeout(500);
   }
   page.off('request', onReq);
+  // Sticky list controls (RM-PM run 1, QA #5): scrolled to the end, the toolbar is still on screen.
+  const toolbarGone = await page.evaluate(() => {
+    const tb = document.querySelector('[data-qa=toolbar]');
+    const root = document.querySelector('[data-scroll-root]');
+    if (!tb || !root || root.scrollHeight <= root.clientHeight + 40) return false;
+    const r = tb.getBoundingClientRect();
+    return r.bottom <= 0 || r.top >= window.innerHeight;
+  });
   await page.evaluate(() => {
     window.scrollTo(0, 0);
     document.querySelectorAll('*').forEach((el) => {
@@ -402,10 +464,17 @@ async function checkGrowth(page) {
     });
   });
   const findings = [];
-  if (heights.every((h, i) => i === 0 || h > heights[i - 1] + 20))
+  // Real infinite scroll (a list with a load sentinel) is meant to grow; only flag layout growth.
+  const infinite = await page.evaluate(() => !!document.querySelector('[data-qa=load-sentinel]'));
+  if (!infinite && heights.every((h, i) => i === 0 || h > heights[i - 1] + 20))
     findings.push({
       check: 'page-keeps-growing',
       detail: `Height grew on every scroll: ${heights.join(' → ')}px`,
+    });
+  if (toolbarGone)
+    findings.push({
+      check: 'toolbar-scrolls-away',
+      detail: 'List controls ([data-qa=toolbar]) scroll off screen; keep them in the sticky PageBar',
     });
   if (requests >= 6)
     findings.push({ check: 'requests-on-scroll', detail: `${requests} API calls fired just from scrolling` });
@@ -425,6 +494,9 @@ const SEVERITY = {
   'text-overflow': 'warn',
   overlap: 'error',
   'covered-control': 'error',
+  'item-not-tappable': 'error',
+  'toast-position': 'error',
+  'toolbar-scrolls-away': 'error',
   'small-tap-target': 'warn',
   'broken-image': 'error',
   'blank-media': 'warn',
@@ -440,6 +512,10 @@ const SEVERITY = {
   'a11y-critical': 'error',
   'a11y-serious': 'warn',
   'state-missing': 'error',
+  'error-as-empty': 'error',
+  'error-no-retry': 'error',
+  'boot-blank': 'error',
+  'coverage-state-unverified': 'error',
   'loading-state-missing': 'warn',
   'form-accepts-invalid': 'error',
   'role-not-denied': 'error',
@@ -485,13 +561,24 @@ async function main() {
   const runScenarios = !args.has('--no-scenarios');
   const runAxe = !args.has('--no-axe');
   const runOpen = !args.has('--no-open');
-  const routes = cfg.routes.filter((r) => !only || r.path.includes(only));
+  // Big apps: run the routes in N parallel processes (--workers N, or qa.config "auditWorkers").
+  const shard = args.val('--shard');
+  const workers = Number(args.val('--workers') ?? cfg.auditWorkers ?? 1);
+  if (!shard && workers > 1) return runSharded(cfg, workers);
+  const [shardIndex, shardCount] = shard ? shard.split('/').map(Number) : [0, 1];
+  const routes = cfg.routes
+    .filter((r) => !only || r.path.includes(only))
+    .filter((_, i) => i % shardCount === shardIndex);
+  if (!routes.length && shard) {
+    fs.writeFileSync(shardFile(shardIndex), JSON.stringify({ findings: [], loads: 0 }));
+    return;
+  }
   if (!routes.length) {
     console.error(`No routes match ${only}`);
     process.exit(2);
   }
 
-  const stop = await ensureServer(cfg);
+  const stop = shard ? () => {} : await ensureServer(cfg);
   const browser = await chromium.launch();
   const findings = [];
   const started = Date.now();
@@ -750,7 +837,23 @@ async function main() {
                     detail:
                       'API returns 500, but no shared ErrorState ([data-qa=error-state]) with a retry is shown',
                   });
+                } else if (!(await page.$('[data-qa=error-state] button, [data-qa=route-error] button'))) {
+                  local.push({
+                    check: 'error-no-retry',
+                    detail: 'ErrorState is shown without a Retry button: pass onRetry (query.refetch)',
+                  });
                 }
+                // A failed load must never read as "nothing to do": the team RM-PM app showed
+                // "No requests" / "All materials complete" while its API was down (~20 routes).
+                const emptyShown = await page.$$eval(
+                  '[data-qa=empty-state], [data-qa=no-results]',
+                  (els) => els.filter((el) => el.getClientRects().length > 0).length,
+                );
+                if (emptyShown && !route.errorMayShowEmpty)
+                  local.push({
+                    check: 'error-as-empty',
+                    detail: `API returns 500, but ${emptyShown} empty/no-results state(s) are shown: an error must show ErrorState, not "nothing here"`,
+                  });
               }
               if (['long-text', 'many-rows'].includes(scenario)) {
                 local.push(
@@ -805,7 +908,7 @@ async function main() {
         await ctx.close();
       }
     }
-    if (cfg.notFoundPath && !only) {
+    if (cfg.notFoundPath && !only && shardIndex === 0) {
       const role = Object.keys(cfg.auth?.sessions ?? {})[0] ?? null;
       const where = {
         route: cfg.notFoundPath,
@@ -834,11 +937,165 @@ async function main() {
       tick(`${cfg.notFoundPath} · 404`, local);
       await ctx.close();
     }
+    // 4. Boot with service workers blocked (embedded browsers, some policies): the mock worker
+    // can't start. The page must still say something; run 3 booted to a black screen here.
+    if (!only && shardIndex === 0) {
+      const where = {
+        route: '/',
+        role: 'guest',
+        viewport: viewports.at(-1),
+        theme: themes[0],
+        locale: locales[0],
+        state: 'boot:sw-blocked',
+      };
+      const local = [];
+      const vp = cfg.viewports[viewports.at(-1)];
+      const ctx = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        serviceWorkers: 'block',
+      });
+      const page = await ctx.newPage();
+      await page.addInitScript(() => {
+        // Playwright's 'block' stops registration; also hide the API so the app takes its no-SW path.
+        try {
+          Object.defineProperty(navigator, 'serviceWorker', { get: () => undefined });
+        } catch {
+          /* not configurable: 'block' still applies */
+        }
+      });
+      await page.goto(urlFor(cfg, '/', 'default'), { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(3000);
+      const text = await page.evaluate(() =>
+        (document.getElementById('root') ?? document.body).innerText.trim(),
+      );
+      if (text.length < 10)
+        local.push({
+          check: 'boot-blank',
+          detail:
+            'With service workers blocked the app shows a blank screen: main.tsx must catch boot failures and render the boot-failure screen',
+        });
+      add(where, local);
+      tick('/ · boot with service workers blocked', local);
+      await ctx.close();
+    }
+    // 5. Coverage states. A frame covered as "route:/x?state=s" or "?open=d" counts as built only if
+    // the page really shows it: an element with data-qa-state="s" (or data-qa="d" for a dialog,
+    // menu or drawer). In run 3, 533 such entries were labels nothing checked.
+    if (!only) {
+      const coverageFile = path.join(ROOT, 'design-ref/coverage.json');
+      const coverage = fs.existsSync(coverageFile) ? JSON.parse(fs.readFileSync(coverageFile, 'utf8')) : {};
+      const targets = [
+        ...new Set(
+          Object.values(coverage)
+            .filter((v) => typeof v === 'string' && v.startsWith('route:') && /[?&](state|open)=/.test(v))
+            .map((v) => v.slice(6).trim()),
+        ),
+      ].filter((_, i) => i % shardCount === shardIndex);
+      for (const target of targets) {
+        const u = new URL(target, cfg.baseUrl);
+        const route = cfg.routes.find((r) => r.path === u.pathname);
+        const where = {
+          route: target,
+          role: route?.role ?? 'guest',
+          viewport: viewports.at(-1),
+          theme: themes[0],
+          locale: locales[0],
+          state: 'coverage-state',
+        };
+        const local = [];
+        const ctx = await newContext(browser, cfg, {
+          viewport: viewports.at(-1),
+          theme: themes[0],
+          locale: locales[0],
+          role: route?.role ?? null,
+        });
+        const page = await ctx.newPage();
+        u.searchParams.set('msw', u.searchParams.get('msw') ?? 'default');
+        await page.goto(u.toString(), { waitUntil: 'domcontentloaded' });
+        await settle(page);
+        const wanted = [
+          ...u.searchParams.getAll('state').map((s) => `[data-qa-state~="${s}"]`),
+          ...u.searchParams.getAll('open').map((s) => `[data-qa="${s}"]`),
+        ];
+        for (const sel of wanted) {
+          const shown = await page
+            .waitForSelector(sel, { state: 'visible', timeout: 6000 })
+            .then(() => true)
+            .catch(() => false);
+          if (!shown)
+            local.push({
+              check: 'coverage-state-unverified',
+              detail: `${target} is listed in coverage.json, but nothing matching ${sel} is shown: read ?state=/?open= in the page and mark the state`,
+            });
+        }
+        add(where, local);
+        tick(`${target} · coverage state`, local);
+        await ctx.close();
+      }
+    }
   } finally {
     await browser.close();
     stop();
   }
 
+  if (shard) {
+    fs.writeFileSync(shardFile(shardIndex), JSON.stringify({ findings, loads }));
+    return;
+  }
+  report({ findings, loads, started, viewports, themes, locales });
+}
+
+const shardFile = (i) => path.join(OUT_DIR, `audit-shard-${i}.json`);
+
+/** Runs this script N times with --shard i/N against one dev server, then merges the findings. */
+async function runSharded(cfg, workers) {
+  const n = Math.max(1, Math.min(workers, os.cpus().length));
+  const stop = await ensureServer(cfg);
+  const started = Date.now();
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const self = fileURLToPath(import.meta.url);
+  const pass = process.argv.slice(2).filter((a, i, all) => a !== '--workers' && all[i - 1] !== '--workers');
+  try {
+    await Promise.all(
+      Array.from(
+        { length: n },
+        (_, i) =>
+          new Promise((resolve) => {
+            const child = spawn(process.execPath, [self, ...pass, '--shard', `${i}/${n}`], {
+              stdio: ['ignore', 'inherit', 'inherit'],
+            });
+            child.on('exit', resolve);
+          }),
+      ),
+    );
+  } finally {
+    stop();
+  }
+  const findings = [];
+  let loads = 0;
+  for (let i = 0; i < n; i++) {
+    if (!fs.existsSync(shardFile(i))) {
+      findings.push({
+        route: `shard ${i}`,
+        role: '-',
+        viewport: '-',
+        theme: '-',
+        locale: '-',
+        state: 'default',
+        severity: 'error',
+        check: 'load-failed',
+        detail: `Audit shard ${i}/${n} crashed (no results)`,
+      });
+      continue;
+    }
+    const part = JSON.parse(fs.readFileSync(shardFile(i), 'utf8'));
+    findings.push(...part.findings);
+    loads += part.loads;
+    fs.rmSync(shardFile(i));
+  }
+  const viewports = args.list('--viewports') ?? Object.keys(cfg.viewports);
+  const themes = args.list('--themes') ?? cfg.themes;
+  const locales = args.list('--locales') ?? cfg.locales;
   report({ findings, loads, started, viewports, themes, locales });
 }
 
@@ -959,7 +1216,9 @@ function report({ findings, loads, started, viewports, themes, locales }) {
     '',
   ].join('\n');
   writeOut('audit.md', md);
-  console.log(`\n${errors.length} errors, ${warns.length} warnings → qa-report/audit.md`);
+  console.log(
+    `\n${errors.length} errors, ${warns.length} warnings → ${path.relative(process.cwd(), path.join(OUT_DIR, 'audit.md'))}`,
+  );
   process.exit(errors.length ? 1 : 0);
 }
 

@@ -5,7 +5,9 @@ description: Phase 3 of the Figma→React starter kit. Use for building or rebui
 
 # Build one screen — spec in, gated screen out
 
-Repeat for each row of `docs/SCREENS.md`, in the order of the flows (login → landing → main tasks).
+Repeat for **each row of `docs/SCREENS.md` — every role, every area** — in the order of the flows (login → landing → main tasks). Don't stop after the first role or area looks good; `npm run qa:coverage` says what's left.
+
+**Big apps (roughly > 25 screens or > 2 roles):** after the foundation and the first screen of each kind (a list, a form, a detail) are built and gated as the reference, split the rest by area and build areas in parallel with subagents, each following `kit/templates/BUILD-BRIEF.md` (copy it to `docs/BUILD-BRIEF.md` and fill it in): each builder owns its own feature folders, route file, nav file, mock file and **parts** (`src/shared/i18n/parts/<lang>/<area>.json`, `qa/parts/<area>.json`, `design-ref/frames-parts/<area>.json`, `design-ref/coverage-parts/<area>.json`), never shared files; `npm run parts` merges them. You run the gate on the whole app afterwards.
 
 ## 1. Read before writing
 - The screen's spec(s): `design-ref/frames/<slug>.json` for every frame of this screen (each size, each state, each dialog). Look at `design-ref/png/<slug>.png` for intent only; **numbers come from the JSON**.
@@ -21,6 +23,16 @@ Repeat for each row of `docs/SCREENS.md`, in the order of the flows (login → l
 - Dialogs/drawers/menus: shared `Dialog`; trigger gets `data-qa-open="<name>"`, content `qa="<name>"`.
 - Mobile/tablet per DECISIONS (tables → cards via `DataTable.mobileCard`, filters → sheet).
 - Add MSW handlers for every endpoint used, with all scenarios.
+- **Every action goes somewhere** (as the frames and `flows.json` show): every card/row opens its detail; create/edit → form → review → result; destructive actions → confirm dialog → toast; camera/scan/upload flows included. A needed screen with no frame → build it from the design system, list it in `docs/NOT-IN-FIGMA.md`. Never "coming soon".
+
+### Behaviour defaults (unless the design or DECISIONS says otherwise — each was a QA bug once)
+- Lists: `data-qa="list"` on the element whose children are the items, and every item is a link/button (gate: `item-not-tappable`).
+- List controls (tabs, filters, search, view toggle) are part of the sticky page bar, `data-qa="toolbar"` (gate: `toolbar-scrolls-away`).
+- Long lists auto-load the next page when the end comes into view (`data-qa="load-sentinel"`), with a button fallback.
+- A FAB floats over the content (`position: fixed`, `data-qa="fab"`) and the list has bottom padding so the last row scrolls clear of it — no solid band.
+- Toasts: bottom of the screen, one at a time, never over the app bar (`data-qa="toast"`, gate: `toast-position`).
+- Touch layouts hide the scroll-root scrollbar; desktop gets a thin one.
+- Breakpoints in rem (static: `breakpoint-px`).
 
 ## 3. Check against the spec — numbers, not eyes
 1. `npm run qa:gate:quick -- --only <route>` → 0 errors.
@@ -29,5 +41,6 @@ Repeat for each row of `docs/SCREENS.md`, in the order of the flows (login → l
 4. Check it in the browser yourself at 360, 768 and 1440 wide, light + dark, each language, each scenario (`?msw=empty` etc.).
 
 ## 4. Close the screen
-- Update `qa/qa.config.json` (routes, roles, deny, fit), `SCREENS.md` (status ✅ + any deviations), `PROGRESS.md` (time, gate result).
+- Update `qa/qa.config.json` (routes, roles, deny, fit), `SCREENS.md` (status ✅ + any deviations), `PROGRESS.md` (time, gate result, screens done / total).
+- Account for **every** frame of the screen: pixel-mapped in `frames.json`, or `route:` / `same-as:` in `coverage.json`. A `route:` with `?state=<s>` needs the page to read `state` from the URL and render `data-qa-state="<s>"` on that state's root (`?open=<d>`: open the dialog with `data-qa="<d>"`); the gate fails otherwise. `npm run qa:coverage -- --warn` shows the count left.
 - Commit: `feat(<feature>): <screen> screen` (no AI attribution lines).

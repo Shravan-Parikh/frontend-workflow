@@ -14,7 +14,15 @@ export function initScenario(): Scenario {
   return getScenario();
 }
 
+/** Set by the Node demo server (kit/deploy/demo-server.mjs), where there is no sessionStorage. */
+let serverScenario: Scenario | null = null;
+export function setServerScenario(scenario: Scenario): void {
+  serverScenario = scenario;
+}
+
 export function getScenario(): Scenario {
+  if (serverScenario) return serverScenario;
+  if (typeof sessionStorage === 'undefined') return 'default';
   const v = sessionStorage.getItem(KEY);
   return v && (SCENARIOS as readonly string[]).includes(v) ? (v as Scenario) : 'default';
 }

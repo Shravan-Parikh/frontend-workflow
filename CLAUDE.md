@@ -14,25 +14,37 @@ The whole process is below. Do the phases **in order**. **Do not write app code 
 | `docs/` | `QUESTIONS-designer.md`, `QUESTIONS-developer.md` (+ answers), `SCREENS.md` (screen → route → states → roles), `DECISIONS.md`, `HANDOFF.md`. |
 | `src/` | The app. Template already has the shell, auth, i18n, theme, shared UI, mocks and one example feature (`items`) to copy and then delete. |
 | `qa/qa.config.json` | Routes, roles, viewports, themes, languages, scenarios for the gate. Keep in step with the router. |
-| `kit/gate/` | The QA gate. `npm run qa:gate` (full) / `npm run qa:gate:quick` (while building). Reports in `qa-report/` (read `SUMMARY.md`). |
-| `kit/figma/figma-pull.mjs` | `npm run figma:pull` — pulls frames/specs/PNGs/tokens from Figma via REST (needs `FIGMA_TOKEN` in `.env.local`). |
+| `kit/gate/` | The QA gate (incl. `coverage.mjs`: every Figma frame accounted for). `npm run qa:gate` (full) / `npm run qa:gate:quick` (while building). Reports in `qa-report/` (read `SUMMARY.md`). |
+| `kit/figma/figma-pull.mjs` | `npm run figma:pull` — indexes the whole Figma file and pulls every frame on the linked page(s): specs/PNGs/tokens/flows via REST (needs `FIGMA_TOKEN` in `.env.local`). Resumable. `--scope link|page|file`, `--page "<name>"`, `npm run figma:index`. |
+| `kit/merge-parts.mjs` | Big apps built in parallel: merges per-area i18n / QA routes / frame map / coverage parts (`npm run parts`). |
 | `kit/templates/` | Question, report and handoff templates. |
 | `kit/deploy/deploy-vm.sh` | Optional demo hosting on the Prowiz demo VM. |
+| `kit/deploy/demo-server.mjs` | `npm run demo:serve` — production build + the same mock handlers in Node, no service worker. Use it for any shared demo link (embedded browsers block service workers). |
+| `kit/compare/` | `npm run qa:compare` — crawl + API-stress the same routes on an existing app and the rebuild; `qa-report/compare/COMPARE.md`. Run it on the existing app at intake when there is one. |
+| `kit/recipes/devices.md` | Camera, upload, live stream, polling, heartbeat, scanner: real implementation behind a mock. |
 
 ## The phases
 
-0. **Intake** (`fe-intake`) — read `project.config.json`; pull Figma (`npm run figma:pull`, or the Figma MCP if connected); build the **complete frame inventory** and `docs/SCREENS.md`; list every state each screen needs. Nothing is "out of scope" unless the developer says so.
-1. **Questions** — `ask-designer`, then `ask-developer`. One written list each, grouped, numbered, each with your proposed default so a "yes" is enough. Stop and wait for answers. Record answers in the same files and in `docs/DECISIONS.md`.
+0. **Intake** (`fe-intake`) — read `project.config.json`; pull Figma (`npm run figma:pull`, or the Figma MCP if connected); build the **complete frame inventory** and `docs/SCREENS.md` for **every role and every area**; list every state each screen needs. Nothing is "out of scope" unless the developer says so.
+1. **Questions** — `ask-designer`, then `ask-developer`. One written list each, grouped, numbered, each with your proposed default so a "yes" is enough. Defaults are always the **complete** option (build everything, exact Figma values). Stop and wait for answers. Record answers in the same files and in `docs/DECISIONS.md`.
 2. **Foundation** (`fe-foundation`) — tokens from `tokens-observed.json` into `src/styles/theme.css`, fonts, icons/assets, app shell layout matching Figma, roles/permissions, i18n keys, MSW handlers from the API docs, routes + `qa/qa.config.json`, `design-ref/frames.json`. Run `npm run qa:gate:quick`.
-3. **Build** (`build-screen`) — one screen at a time, from its spec JSON, with every state. After each screen: `npm run qa:gate:quick -- --only <route>` and fix until clean. Update `PROGRESS.md`.
-4. **Gate** (`qa-gate`) — `npm run qa:gate` (full) must pass with 0 errors. Pixel diff every mapped frame. Fix, don't explain away.
+3. **Build** (`build-screen`) — **every** screen in `SCREENS.md`, all roles, one screen at a time (or one area per builder in parallel for big apps — `kit/templates/BUILD-BRIEF.md`), from its spec JSON, with every state and every flow end to end. After each screen: `npm run qa:gate:quick -- --only <route>` and fix until clean. Update `PROGRESS.md`. Phase 3 is not done while `npm run qa:coverage` shows a missing frame.
+4. **Gate** (`qa-gate`) — `npm run qa:gate` (full) must pass with 0 errors, **including Figma coverage** (every frame built, or descoped by a recorded developer decision). Pixel diff every mapped frame. Fix, don't explain away.
 5. **Handoff** (`handoff`) — `docs/HANDOFF.md`: how to run, demo users, what was built, what's mocked, known gaps, answers still pending. Ask the developer: localhost only, or host it? Developer feedback → fix → gate → then QA.
 6. **QA loop** (`qa-triage`) — QA bugs arrive in `qa/bugs/`; fix each, and for each one the gate missed, **add a gate check** (or a static rule) so it can never come back.
 
 ## Non-negotiable rules
 
+**Scope — the whole design is the job** (enforced by the `coverage` gate step)
+- A Figma link with a `node-id` is a pointer into the design, **not** the scope. `figma:pull` indexes the whole file (`design-ref/file-index.json`) and pulls every frame on the linked page(s). Every role, every area, every frame on those pages is in scope.
+- Other pages of the file (older versions, WIP, design system) are listed for the developer to rule on; each one's fate goes in `docs/DECISIONS.md`.
+- Scope only gets **narrower** by an explicit developer answer naming what to drop. "Go with defaults" never narrows scope, never removes a role, never leaves a "coming soon".
+- Every frame in `design-ref/inventory.json` ends up in `design-ref/frames.json` (pixel) or `design-ref/coverage.json` (`route:` / `same-as:` / `component` / `not-a-screen: why` / `descoped: <decision id>`). `npm run qa:coverage` checks it.
+- A screen isn't done until every action on it goes somewhere real: create → form → review → result, confirm dialogs, toasts, detail pages. No placeholder screens or "coming soon" (static check). A screen the flow needs but Figma lacks: build it from the design system and list it in `docs/NOT-IN-FIGMA.md` for the designer.
+
 **Fidelity — measure, never guess**
-- Every size, spacing, colour, radius, font, shadow comes from `design-ref/frames/*.json` (or the Figma MCP). If a value isn't there, ask; don't eyeball a PNG.
+- Every size, spacing, colour, radius, font, shadow comes from `design-ref/frames/*.json` (or the Figma MCP). If a value isn't there, ask; don't eyeball a PNG. `node kit/figma/spec-tree.mjs <spec> <depth>` prints a frame's layout tree; `node kit/figma/spec-fills.mjs <spec>` its colours.
+- Ship the exact Figma colours. If one fails contrast, it becomes a designer question — never change it silently.
 - Copy comes from Figma, word for word, into `src/shared/i18n/messages/en.json`. Figma sample text (Olivia Rhye, untitledui, lorem ipsum, john doe, @example.com) is never shipped — ask the designer for real copy or use neutral realistic data in mocks.
 - Use `npm run qa:measure -- <route> "<selector>"` to compare built values with the spec, number by number, for every screen.
 - Build every frame in the inventory. A frame you skip is a bug QA will file.
@@ -49,22 +61,26 @@ The whole process is below. Do the phases **in order**. **Do not write app code 
 - Colours, type sizes, radii, shadows are semantic tokens in `src/styles/theme.css`. Stock Tailwind colours don't exist in this theme; raw hex/rgb and arbitrary `[..px]` values fail the gate. Add a token instead.
 - Dark mode = the `[data-theme='dark']` token block, never `dark:` classes. Language switch must not move the header/nav (fixed-width controls).
 
-**States** — every data screen has: loading (Skeleton), empty (EmptyState), no-search-results, error with retry (ErrorState), access denied, and long text / many rows that still look right. Use the shared components in `src/shared/ui/states.tsx`; the gate checks them via mock scenarios (`?msw=empty|error|slow|long-text|many-rows`).
+**States** — every data screen has: loading (Skeleton), empty (EmptyState), no-search-results, error with retry (ErrorState), access denied, and long text / many rows that still look right. Use the shared components in `src/shared/ui/states.tsx`; the gate checks them via mock scenarios (`?msw=empty|error|slow|long-text|many-rows`). A failed load **never** shows EmptyState ("nothing to do" while the server is down) and ErrorState always gets `onRetry` — both are gate errors. The app never boots blank: `src/main.tsx` catches boot failures (mocks, config, chunks) and shows `bootFailure.ts`; the gate boots once with service workers blocked.
 
 **Data**
 - All API calls go through `src/shared/lib/http.ts` with a Zod schema. Errors map to `errors.<code>` messages — raw error text never reaches the screen.
+- **Real API first**: if a backend or an existing frontend exists (`api.source`), its endpoints and fields are the contract: read them at intake into `docs/api/endpoints.md`, never design a parallel one. No doc and no source → a blocking developer question.
+- **API doc**: no doc in `project.config.json` → `api.docs` is a blocking developer question. If the developer says build without it, design one REST contract, write it to `docs/api/<area>.md`, keep each feature's endpoints + Zod schemas in one `api/*.ts`, and say plainly in HANDOFF that the data layer is a placeholder to swap.
 - Every endpoint gets an MSW handler (in `src/mocks/handlers.ts`) built from the API docs, covering all scenarios, so the app runs end to end with no backend. Mock data is realistic for the domain, deterministic, and never Figma sample text.
 - Server state = TanStack Query; forms = React Hook Form + Zod (messages are i18n keys); URL state (filters, tabs, page) in search params.
 
 **Code**
 - TypeScript strict, no `any`, no `console.log`. Feature folders: `src/features/<feature>/{api,components,model}`; pages in `src/pages` are thin.
 - Shared UI first: if two screens need it, it goes in `src/shared/ui` and into the `/__kit` gallery with its stress states.
-- Hooks for the gate: `data-qa-open="<name>"` on triggers of dialogs/menus/drawers and `data-qa="<name>"` on what opens; `data-qa-form="<name>"` on forms. Roles that must not see a route go in its `deny` list in `qa/qa.config.json`.
+- Hooks for the gate: `data-qa-open="<name>"` on triggers of dialogs/menus/drawers and `data-qa="<name>"` on what opens; `data-qa-form="<name>"` on forms. A state covered as `route:/x?state=<s>` must render `data-qa-state="<s>"` (and `?open=<d>` the `data-qa="<d>"` it opens): the gate opens each one. Parallel builders run the gate with `QA_OUT_DIR=qa-report/<area>` so reports don't overwrite each other. Roles that must not see a route go in its `deny` list in `qa/qa.config.json`.
 - Keep `qa/qa.config.json` routes and `design-ref/frames.json` in step with the router.
+- Every route inside the shell has an `errorElement` (static check): a page crash keeps the nav. The tab title comes from `project.config.json` → `app.name` (`npm run parts` writes it).
 
 **Process**
 - Update `PROGRESS.md` after every step (phase, what's done, gate result, time). It is how the work is resumed and reviewed.
 - Before saying anything is done: run the gate and quote its result. Never claim a check passed without running it.
 - When unsure about design intent, add it to the designer questions; about behaviour/data/scope, to the developer questions. Don't silently pick.
-- Never ask for or handle passwords or tokens in chat. Credentials go in `.env.local` (git-ignored) by the developer.
+- Never ask for or handle passwords or tokens in chat. Credentials go in `.env.local` (git-ignored) by the developer. Never `cat`/print `.env.local` (check with `grep -c FIGMA_TOKEN .env.local`); the app and demo build never need it.
+- Long runs stop (usage limits, crashes): keep `PROGRESS.md` exact enough that "read CLAUDE.md and PROGRESS.md and continue" resumes without redoing work; `figma:pull` resumes by itself.
 - Commits: small, per screen. No AI attribution lines in commits or PRs.

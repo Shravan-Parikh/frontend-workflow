@@ -38,7 +38,9 @@ const steps = [
   ['Typecheck', 'npx', ['tsc', '-b', '--noEmit']],
   ['Lint', 'npx', ['eslint', '.', '--max-warnings', '0']],
   ['Unit tests', 'npx', ['vitest', 'run']],
+  ['Parts merge', 'node', ['kit/merge-parts.mjs']],
   ['Static check', 'node', ['kit/gate/static-check.mjs']],
+  ['Figma coverage', 'node', ['kit/gate/coverage.mjs', ...(quick || args.val('--only') ? ['--warn'] : [])]],
   ['Audit self-test', 'node', ['kit/gate/audit.mjs', '--selftest']],
   ['UI audit', 'node', ['kit/gate/audit.mjs', ...auditArgs]],
   ...(quick
@@ -56,7 +58,7 @@ for (const [name, cmd, a] of steps) {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env: { ...process.env, QA_OUT_DIR: OUT_DIR, FORCE_COLOR: '0' },
   });
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   const tail = output.trim().split('\n').slice(-25).join('\n');
@@ -75,11 +77,14 @@ const summary = [
   '',
   ...results.filter((r) => !r.ok).flatMap((r) => [`## ${r.name} — output`, '', '```', r.tail, '```', '']),
   read('audit.md') && `---\n${read('audit.md')}`,
+  read('coverage.md') && `---\n${read('coverage.md')}`,
   read('static.md') && `---\n${read('static.md')}`,
   read('pixel.md') && `---\n${read('pixel.md')}`,
 ]
   .filter(Boolean)
   .join('\n');
 writeOut('SUMMARY.md', summary);
-console.log(`\n${pass ? 'QA gate PASSED' : 'QA gate FAILED'} → qa-report/SUMMARY.md`);
+console.log(
+  `\n${pass ? 'QA gate PASSED' : 'QA gate FAILED'} → ${path.relative(process.cwd(), path.join(OUT_DIR, 'SUMMARY.md'))}`,
+);
 process.exit(pass ? 0 : 1);

@@ -1,0 +1,22 @@
+{
+  "$comment": "Copy to qa/compare.config.json. One entry per running app (local only). 'scenarios': 'msw' for kit apps (?msw=), 'intercept' for anything else (Playwright rewrites the real /api responses). Users are demo/mock users; never put a real password here.",
+  "apps": [
+    {
+      "name": "existing",
+      "baseUrl": "http://localhost:8790",
+      "scenarios": "intercept",
+      "apiPattern": "/api/(?!.*auth)",
+      "login": { "path": "/login", "password": "demo", "users": { "admin": "admin" } },
+      "detailSelector": "main a[href]:not([href='#']), main tbody tr, main article",
+      "routes": { "admin": ["/units", "/users"] }
+    },
+    {
+      "name": "rebuild",
+      "baseUrl": "http://localhost:5199",
+      "scenarios": "msw",
+      "login": { "path": "/login", "password": "demo", "users": { "admin": "admin" } },
+      "detailSelector": "main a[href]:not([href='#']), main tbody tr, main article",
+      "routes": { "admin": ["/admin/units", "/admin/users"] }
+    }
+  ]
+}

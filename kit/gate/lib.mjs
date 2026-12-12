@@ -7,7 +7,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const OUT_DIR = path.join(ROOT, 'qa-report');
+// Parallel builders: QA_OUT_DIR=qa-report/<area> (or --out <dir>) keeps each builder's reports apart.
+const outArg = process.argv.indexOf('--out');
+export const OUT_DIR = path.resolve(
+  ROOT,
+  outArg > -1 ? process.argv[outArg + 1] : process.env.QA_OUT_DIR || 'qa-report',
+);
 
 export function loadConfig() {
   const file = path.join(ROOT, 'qa/qa.config.json');

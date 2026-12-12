@@ -24,10 +24,11 @@ From `design-ref/tokens-observed.json` (most-used first) and DECISIONS:
 - Map Figma icons to `lucide-react` (keep the map in `docs/DECISIONS.md`). Custom icons → SVG files imported as URLs/components, not inline JSX.
 
 ## 4. Shell
-Rebuild `src/app/AppShell.tsx` to match the Figma shell exactly (sidebar/topbar/bottom nav, widths, paddings, active states, user menu), **keeping the scroll contract**: root `h-dvh overflow-hidden`, `<main data-scroll-root>` the only scroll area. Mobile/tablet behaviour per DECISIONS. Nav items in `src/app/nav.ts` with permission actions.
+Rebuild `src/app/AppShell.tsx` to match the Figma shell exactly — for **every role's** nav (from the "menu open"/drawer/sidebar frames of each role: groups, icons, badges, expand chevrons), sidebar/topbar/bottom nav, widths, paddings, active states, user menu, logout confirm, offline/error pages if drawn — **keeping the scroll contract**: root `h-dvh overflow-hidden`, `<main data-scroll-root>` the only scroll area. Mobile/tablet behaviour per DECISIONS. Nav items in `src/app/nav.ts` with permission actions.
 
 ## 5. Auth and roles
-- `src/features/auth/model/permissions.ts`: ROLES and PERMISSIONS from the agreed role matrix; extend the test.
+- `src/features/auth/model/permissions.ts`: ROLES and PERMISSIONS for **every role in the design** (agreed matrix); a demo user per role; extend the test.
+- Every login-related frame: login, profile/employee picker, forgot/reset, first-login, session expired — whatever Figma has.
 - Login page per Figma (`data-fit` if it is one screen). Adapt `LoginSchema`/session shape to the real API; keep `fw.session` storage unless the developer said otherwise.
 
 ## 6. i18n
@@ -42,6 +43,9 @@ All copy from the specs into `en.json` (keys by feature: `orders.title`, …). `
 - `src/app/router.tsx`: one lazy route per screen in `docs/SCREENS.md`, `handle.titleKey`, `RequirePermission` per route.
 - `qa/qa.config.json`: every route × each role that can open it; `deny` lists for roles that must not; `fit: true` for one-screen pages; viewports from the agreed devices.
 - `design-ref/frames.json`: for every Figma frame that is a screen or a state, `{ frame, png, route, role, viewport, scale, theme, locale, scenario, open }` (see `kit/gate/pixel-diff.mjs`).
+
+## 8b. Shared list/page building blocks
+Before the first screen, build the pieces most screens share as shared UI (in `/__kit` with stress states), following the build-screen behaviour defaults: page bar with sticky toolbar, list with tappable items, load sentinel (infinite scroll), floating FAB, toast (`notify`, bottom, one at a time), confirm dialog, empty/error/skeleton states, URL state helper.
 
 ## 9. Check
 `npm run typecheck && npm run lint && npm test && npm run qa:gate:quick`. Fix everything. Add any new shared component to `/__kit` with stress states. Update `PROGRESS.md`; move to `build-screen`.

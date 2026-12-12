@@ -9,7 +9,9 @@ description: Phase 5 of the Figma→React starter kit. Use when the full QA gate
 - How to run (`npm i && npm run dev` → http://localhost:5199), demo users per role (mock mode: username/`demo`), how to switch scenarios (`?msw=empty|error|slow|long-text|many-rows`), language and theme switches.
 - Screens built (link to `SCREENS.md`), with any deviation from Figma and why (DECISIONS refs).
 - Gate result: date, pass, number of page checks, pixel diff table, remaining warnings.
-- What's mocked vs real API; env/config needed for the real backend (`public/config.json` → `apiBaseUrl`).
+- What's mocked vs real API; env/config needed for the real backend (`public/config.json` → `apiBaseUrl`). If there was no API doc, say in the first lines that the contract (`docs/api/`) is a placeholder and connecting a backend means swapping each feature's `api/*.ts`.
+- Coverage: the `qa-report/coverage.md` line (frames in scope, built, descoped with decision ids), screens per role, and `docs/NOT-IN-FIGMA.md`.
+- Never include or print `.env.local`; the build doesn't need it.
 - Open questions still unanswered (with the default used).
 - A **QA focus list**: the 5–10 things a human should look at that the gate can't judge (visual polish vs Figma, copy tone, flows end to end, real-device feel, real API data).
 

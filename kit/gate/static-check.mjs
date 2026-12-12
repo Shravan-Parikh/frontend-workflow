@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, writeOut } from './lib.mjs';
+import { OUT_DIR, ROOT, writeOut } from './lib.mjs';
 
 const SRC = path.join(ROOT, 'src');
 const MESSAGES = path.join(SRC, 'shared/i18n/messages');
@@ -146,6 +146,27 @@ const keysBy = Object.fromEntries(
   locales.map((f) => [f, new Set(flatten(JSON.parse(fs.readFileSync(path.join(MESSAGES, f), 'utf8'))))]),
 );
 const base = keysBy['en.json'] ?? new Set();
+// Placeholder screens (RM-PM run 1, QA #1/#4): a "coming soon" route or button is an unbuilt screen.
+// Every action must go somewhere real; if a frame is truly out of scope it is listed in
+// design-ref/not-built.json with the developer's decision, and its nav entry is removed.
+{
+  const enFile = path.join(MESSAGES, 'en.json');
+  const leaves = (obj, prefix = '') =>
+    Object.entries(obj).flatMap(([k, v]) =>
+      v && typeof v === 'object' ? leaves(v, `${prefix}${k}.`) : [[`${prefix}${k}`, String(v)]],
+    );
+  if (fs.existsSync(enFile))
+    for (const [k, v] of leaves(JSON.parse(fs.readFileSync(enFile, 'utf8'))))
+      if (/coming soon|not (yet )?implemented|under construction|work in progress|\bTBD\b|\bTODO\b/i.test(v))
+        findings.push({
+          rule: 'placeholder-screen',
+          severity: 'error',
+          file: 'src/shared/i18n/messages/en.json',
+          line: 0,
+          match: `${k}: ${v}`,
+          why: 'Placeholder copy means an unbuilt screen or action. Build it, or get it descoped in DECISIONS and remove the entry point.',
+        });
+}
 for (const [f, keys] of Object.entries(keysBy)) {
   if (f === 'en.json') continue;
   for (const k of base)
@@ -187,6 +208,62 @@ for (const file of files.filter((f) => /\.tsx?$/.test(f))) {
   for (const m of text.matchAll(/(labelKey|titleKey|message):\s*['"]([a-z][\w-]*\.[\w.-]+)['"]/g))
     used.add(m[2]);
 }
+// Breakpoints must be in rem: px ones sort before Tailwind's rem defaults, so `xl:` lost to `md:` (RM-PM run 1).
+{
+  const themeFile = path.join(SRC, 'styles/theme.css');
+  const css = fs.existsSync(themeFile) ? fs.readFileSync(themeFile, 'utf8') : '';
+  for (const m of css.matchAll(/--breakpoint-[\w-]+:\s*[\d.]+px/g))
+    findings.push({
+      rule: 'breakpoint-px',
+      severity: 'error',
+      file: 'src/styles/theme.css',
+      line: lineOf(css, m.index),
+      match: m[0],
+      why: 'Use rem for --breakpoint-* (64rem = 1024px), or Tailwind orders the variants wrongly.',
+    });
+}
+// A crash inside one page must keep the shell (nav, header) and offer a way out. One app-level
+// boundary replaces the whole app with the error (team RM-PM app, WH sent-history crash).
+{
+  const routerFile = path.join(SRC, 'app/router.tsx');
+  const routesDir = path.join(SRC, 'app/routes');
+  const routerText = fs.existsSync(routerFile) ? fs.readFileSync(routerFile, 'utf8') : '';
+  const shellAt = routerText.indexOf('<AppShell');
+  const childrenAt = shellAt > -1 ? routerText.indexOf('children:', shellAt) : -1;
+  const insideShell = childrenAt > -1 && routerText.slice(childrenAt).includes('errorElement');
+  const helperFiles = [routesDir, path.join(SRC, 'app')]
+    .filter((d) => fs.existsSync(d))
+    .flatMap((d) =>
+      fs
+        .readdirSync(d)
+        .filter((f) => /\.tsx?$/.test(f) && f !== 'router.tsx')
+        .map((f) => path.join(d, f)),
+    );
+  const inHelper = helperFiles.some((f) => /errorElement/.test(fs.readFileSync(f, 'utf8')));
+  if (routerText && !insideShell && !inHelper)
+    findings.push({
+      rule: 'route-error-boundary',
+      severity: 'error',
+      file: 'src/app/router.tsx',
+      line: lineOf(routerText, Math.max(shellAt, 0)),
+      match: 'no errorElement inside the AppShell routes',
+      why: 'Give the routes inside the shell their own errorElement (<RouteError />), so a page crash keeps the nav.',
+    });
+}
+// The browser tab shows the app's name, from project.config.json (kit/merge-parts.mjs writes it).
+{
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const title = html.match(/<title>([^<]*)<\/title>/)?.[1]?.trim() ?? '';
+  if (!title || /^(app|vite \+ react|example app)$/i.test(title))
+    findings.push({
+      rule: 'app-title',
+      severity: /^example app$/i.test(title) ? 'warn' : 'error',
+      file: 'index.html',
+      line: lineOf(html, html.indexOf('<title>')),
+      match: `<title>${title}</title>`,
+      why: 'Set app.name in project.config.json; npm run parts writes it into the <title> and config.json.',
+    });
+}
 const dynamicPrefixes = ['errors.', 'theme.'];
 for (const k of base) {
   if (!used.has(k) && !dynamicPrefixes.some((p) => k.startsWith(p))) {
@@ -226,5 +303,7 @@ writeOut(
 );
 for (const f of findings.slice(0, 40))
   console.log(`${f.severity === 'error' ? '✗' : '!'} ${f.rule} ${f.file}:${f.line} ${f.match}`);
-console.log(`\nstatic: ${errors.length} errors, ${warns.length} warnings → qa-report/static.md`);
+console.log(
+  `\nstatic: ${errors.length} errors, ${warns.length} warnings → ${path.relative(process.cwd(), path.join(OUT_DIR, 'static.md'))}`,
+);
 process.exit(errors.length ? 1 : 0);
