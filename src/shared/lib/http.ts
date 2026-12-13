@@ -68,7 +68,11 @@ export async function request<T>(
     try {
       const body: unknown = await res.json();
       if (body && typeof body === 'object' && 'fieldErrors' in body) {
-        fieldErrors = (body as { fieldErrors: Record<string, string> }).fieldErrors;
+        fieldErrors = { ...(body as { fieldErrors: Record<string, string> }).fieldErrors };
+      }
+      // FastAPI `{detail}`: kept for mapping to a message (e.g. which login field was wrong), never shown.
+      if (body && typeof body === 'object' && 'detail' in body && typeof body.detail === 'string') {
+        fieldErrors.detail = body.detail;
       }
     } catch {
       // Error bodies are optional.

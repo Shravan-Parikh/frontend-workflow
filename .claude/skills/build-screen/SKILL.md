@@ -30,15 +30,23 @@ Repeat for **each row of `docs/SCREENS.md` — every role, every area** — in t
 - List controls (tabs, filters, search, view toggle) are part of the sticky page bar, `data-qa="toolbar"` (gate: `toolbar-scrolls-away`).
 - Long lists auto-load the next page when the end comes into view (`data-qa="load-sentinel"`), with a button fallback.
 - A FAB floats over the content (`position: fixed`, `data-qa="fab"`) and the list has bottom padding so the last row scrolls clear of it — no solid band.
-- Toasts: bottom of the screen, one at a time, never over the app bar (`data-qa="toast"`, gate: `toast-position`).
+- Toasts: where the design puts them (default bottom-centre), one at a time, never over the app bar or a docked footer's buttons (`data-qa="toast"`, gate: `toast-position`, `covered-control`). A design that shows a top toast (e.g. offline) wins; record it in DECISIONS.
 - Touch layouts hide the scroll-root scrollbar; desktop gets a thin one.
 - Breakpoints in rem (static: `breakpoint-px`).
+- Submits: mutations via `useSubmitMutation` (one request per double tap); submit buttons `data-qa="submit"`; every submit ends in a visible result at every viewport (`data-qa="result-dialog"` / toast / navigation). Write the screen's main task as a **flow** in `qa/parts/<area>.json` and run `npm run qa:flows -- --only <name>`.
+- Selection: the selected record lives in the URL (`?id=`); never fall back to another row (static `selection-fallback`). Actions target the record the flow opened, loaded by id.
+- Multi-step flows keep their draft across a refresh (URL / sessionStorage); never substitute a default for typed input.
+- Edit forms: "nothing changed" is decided by comparing values with what was loaded, and shown next to Save.
+- Split views: list and detail panes each scroll in their own box; the detail's action bar (`data-qa="actions"`) stays on screen.
+- Tablet landscape 1024×768: cards (or a table whose key columns fit) — no sideways-scrolling tables (`table-clipped`), no squeezed titles (`title-truncated`).
+- Filters/search on the server over all pages, matching every identifier shown. Numbers/amounts/dates never wrap mid-token.
+- Where an app exists today: before building a screen, open the same screen in it and list what it does (actions, fields, filters, totals, exports, validation). The rebuild does at least that — differences go to DECISIONS.
 
 ## 3. Check against the spec — numbers, not eyes
-1. `npm run qa:gate:quick -- --only <route>` → 0 errors.
+1. `npm run qa:gate:quick -- --only <route>` → 0 errors. With `--only` it also runs the route's coverage states (`?open=` / `?state=`) at their frame's viewport and every `?msw=` scenario: without it, the first full gate finds them (RM-PM run 4: 88 errors the builders' quick runs could not see).
 2. `npm run qa:measure -- <route> "<selector>" … --viewport <figma width class>` for the header, key text styles, buttons, cards, table rows; compare each value with the spec JSON. Fix differences > 1px or any colour/font mismatch.
 3. Map its frames in `design-ref/frames.json`, run `npm run qa:pixel -- --only <screen>`; open `qa-report/pixel/<frame>.diff.png` (red = different). Fix real differences (layout, sizes, missing elements, wrong copy); data differences are fine if the mock differs from Figma on purpose.
-4. Check it in the browser yourself at 360, 768 and 1440 wide, light + dark, each language, each scenario (`?msw=empty` etc.).
+4. Check it in the browser yourself at 360, 768, **1024×768** and 1440 wide, light + dark, each language, each scenario (`?msw=empty` etc.).
 
 ## 4. Close the screen
 - Update `qa/qa.config.json` (routes, roles, deny, fit), `SCREENS.md` (status ✅ + any deviations), `PROGRESS.md` (time, gate result, screens done / total).

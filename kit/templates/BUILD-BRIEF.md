@@ -21,6 +21,14 @@ Copy to `docs/BUILD-BRIEF.md`, fill in the <…> parts, and give each builder (s
 - Forms: RHF + Zod, i18n messages, `data-qa-form`; dialogs/menus: `data-qa-open` / `data-qa`.
 - Data through `src/shared/lib/http.ts` with Zod; TanStack Query; mutations invalidate lists. API: <the doc, or: design a REST contract under /api/<area>/…, write it to docs/api/<area>.md>.
 
+## Actions and flows (CLAUDE.md — each was a release blocker in DigiScrapyard)
+- Mutations via `useSubmitMutation`; submit buttons `data-qa="submit"`; every submit ends in a visible result at every viewport (`data-qa="result-dialog"`).
+- Selected record in the URL, actions by id, never `?? rows[0]`. Drafts survive a refresh. Edit forms compare with loaded values.
+- Split panes scroll on their own; action bars `data-qa="actions"` stay on screen. Tablet landscape 1024×768: cards or fitted tables.
+- Filters/search server-side over all pages and all shown identifiers. Numbers never wrap.
+- Where an app exists today: open the same screens in it first and match or beat what they do.
+- Write each main task of your area as a **flow** in `qa/parts/<area>.json` → `"flows": [...]` (see `kit/gate/flows.mjs`) and run `npm run qa:flows -- --only <area>`.
+
 ## Files you own (nothing else)
 - `src/features/<your features>/**`, `src/pages/<area>/**`
 - `src/app/routes/<area>.tsx`, `src/app/nav/<role>.ts` (if yours)
@@ -38,7 +46,7 @@ Never edit generated files (`en.json`, `qa.config.json` routes, `frames.json`, `
 2. `npx tsc -b --noEmit` — your files clean.
 3. `npx eslint <your paths> --max-warnings 0`; `npm run qa:static` — nothing in your files.
 4. `npm run qa:coverage -- --warn` — no missing frame in your sections.
-5. `QA_OUT_DIR=qa-report/<area> npm run qa:gate:quick -- --only /<area>` — your own report folder, so parallel builders don't overwrite each other's audits.
+5. `QA_OUT_DIR=qa-report/<area> npm run qa:gate:quick -- --only /<area>` — coverage states and mock scenarios included; your own report folder, so parallel builders don't overwrite each other's audits.
 6. Unit tests for model logic.
 The lead runs the gate on everything at the end.
 

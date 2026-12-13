@@ -58,10 +58,33 @@ export function EmptyState({
   );
 }
 
-/** Never shows raw error text: the ApiError code maps to a translated message. */
-export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+/**
+ * Never shows raw error text: the ApiError code maps to a translated message.
+ * A 404 is not a failure to retry: the record is gone (deleted, already processed, bad link), so it
+ * renders as an empty state "This record no longer exists" with a way back.
+ */
+export function ErrorState({
+  error,
+  onRetry,
+  backTo,
+}: {
+  error: unknown;
+  onRetry?: () => void;
+  backTo?: string;
+}) {
   const { t } = useI18n();
   const apiError = toApiError(error);
+  if (apiError.status === 404)
+    return (
+      <EmptyState
+        title={t('errors.not_found')}
+        action={
+          <Link to={backTo ?? '/'} className="text-body font-medium text-primary underline">
+            {backTo ? t('common.back') : t('common.backHome')}
+          </Link>
+        }
+      />
+    );
   return (
     <StateBlock
       qa="error-state"

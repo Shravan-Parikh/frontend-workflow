@@ -1,19 +1,20 @@
-import { Plus, Search, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import { useCallback, useState } from 'react';
 import toast from 'react-hot-toast';
 import { useSearchParams } from 'react-router-dom';
 import { Can } from '@/features/auth';
-import { useDebouncedValue } from '@/shared/hooks/useDebouncedValue';
 import { useI18n } from '@/shared/i18n/i18n';
 import { toApiError } from '@/shared/lib/http';
 import { cn } from '@/shared/lib/cn';
+import { useQaOpen } from '@/shared/qa';
 import {
   Button,
+  ConfirmDialog,
   DataTable,
-  Dialog,
   EmptyState,
   ErrorState,
-  PageHeader,
+  LoadSentinel,
+  Page,
   SkeletonRows,
   Truncate,
   type Column,
@@ -37,22 +38,40 @@ export function ItemsPanel() {
   const { t, formatNumber } = useI18n();
   const [params, setParams] = useSearchParams();
   const query = params.get('q') ?? '';
-  const debounced = useDebouncedValue(query);
-  const items = useItems({ q: debounced });
+  const items = useItems({ q: query });
   const remove = useDeleteItem();
-  const [creating, setCreating] = useState(false);
+  // ?open=create-item opens the dialog on load (QA gate, designers' links).
+  const [creating, setCreating] = useQaOpen('create-item');
   const [toDelete, setToDelete] = useState<Item | null>(null);
 
-  const setQuery = (q: string) =>
-    setParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        if (q) next.set('q', q);
-        else next.delete('q');
-        return next;
-      },
-      { replace: true },
-    );
+  // URL state: the search survives a refresh and is sent to the server (all pages, not the loaded ones).
+  const setQuery = useCallback(
+    (q: string) =>
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (q) next.set('q', q);
+          else next.delete('q');
+          return next;
+        },
+        { replace: true },
+      ),
+    [setParams],
+  );
+
+  const deleteButton = (r: Item) => (
+    <Can action="items.delete">
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`${t('common.delete')} ${r.name}`}
+        data-qa-open="confirm-delete"
+        onClick={() => setToDelete(r)}
+      >
+        <Trash2 size={16} aria-hidden />
+      </Button>
+    </Can>
+  );
 
   const columns: Column<Item>[] = [
     {
@@ -70,7 +89,7 @@ export function ItemsPanel() {
       key: 'qty',
       header: t('items.colQuantity'),
       cell: (r) => formatNumber(r.quantity),
-      className: 'w-28 text-right tabular-nums',
+      className: 'w-28 text-right tabular-nums whitespace-nowrap',
     },
     {
       key: 'weight',
@@ -88,18 +107,7 @@ export function ItemsPanel() {
       key: 'actions',
       header: t('common.actions'),
       className: 'w-20 text-right',
-      cell: (r) => (
-        <Can action="items.delete">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={`${t('common.delete')} ${r.name}`}
-            onClick={() => setToDelete(r)}
-          >
-            <Trash2 size={16} aria-hidden />
-          </Button>
-        </Can>
-      ),
+      cell: deleteButton,
     },
   ];
 
@@ -114,94 +122,81 @@ export function ItemsPanel() {
     });
   };
 
+  const { fetchNextPage } = items;
+  const loadMore = useCallback(() => void fetchNextPage(), [fetchNextPage]);
+
   return (
-    <section>
-      <PageHeader
-        title={t('items.title')}
-        subtitle={items.data ? t('items.count', { count: formatNumber(items.data.total) }) : undefined}
-        actions={
-          <Can action="items.create">
-            <Button data-qa-open="create-item" onClick={() => setCreating(true)}>
-              <Plus size={16} aria-hidden />
-              {t('items.add')}
-            </Button>
-          </Can>
-        }
-      />
-
-      <div className="relative mb-4 max-w-md">
-        <Search
-          size={16}
-          aria-hidden
-          className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-subtle"
-        />
-        <input
-          type="search"
-          aria-label={t('common.search')}
-          placeholder={t('items.searchPlaceholder')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="h-10 w-full rounded-md border border-border-strong bg-surface pr-3 pl-9 text-body text-fg placeholder:text-subtle"
-        />
-      </div>
-
+    <Page
+      title={t('items.title')}
+      subtitle={items.data ? t('items.count', { count: formatNumber(items.total) }) : undefined}
+      search={{ value: query, onChange: setQuery, placeholder: t('items.searchPlaceholder') }}
+      actions={
+        <Can action="items.create">
+          <Button data-qa-open="create-item" className="md:w-36" onClick={() => setCreating(true)} aria-label={t('items.add')}>
+            <Plus size={16} aria-hidden />
+            <span className="max-md:sr-only">{t('items.add')}</span>
+          </Button>
+        </Can>
+      }
+    >
       {items.isPending ? (
         <SkeletonRows />
       ) : items.isError ? (
         <ErrorState error={items.error} onRetry={() => items.refetch()} />
-      ) : items.data.items.length === 0 ? (
-        debounced ? (
-          <EmptyState
-            searched
-            title={t('items.noMatchTitle', { query: debounced })}
-            body={t('items.noMatchBody')}
-          />
+      ) : items.rows.length === 0 ? (
+        query ? (
+          <EmptyState searched title={t('items.noMatchTitle', { query })} body={t('items.noMatchBody')} />
         ) : (
           <EmptyState title={t('items.emptyTitle')} body={t('items.emptyBody')} />
         )
       ) : (
-        <DataTable
-          caption={t('items.title')}
-          rows={items.data.items}
-          columns={columns}
-          rowKey={(r) => r.id}
-          mobileCard={(r) => (
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <Truncate className="font-medium">{r.name}</Truncate>
-                <Truncate className="text-body-sm text-muted">{r.code}</Truncate>
-                <p className="mt-1 text-body-sm text-muted tabular-nums">
-                  {formatNumber(r.quantity)} · {formatNumber(r.minWeight)}–{formatNumber(r.maxWeight)} kg
-                </p>
+        <div className="flex flex-col gap-3">
+          <DataTable
+            caption={t('items.title')}
+            rows={items.rows}
+            columns={columns}
+            rowKey={(r) => r.id}
+            mobileCard={(r) => (
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <Truncate className="font-medium">{r.name}</Truncate>
+                  <Truncate className="text-body-sm text-muted">{r.code}</Truncate>
+                  <p className="mt-1 text-body-sm whitespace-nowrap text-muted tabular-nums">
+                    {t('items.cardSummary', {
+                      quantity: formatNumber(r.quantity),
+                      min: formatNumber(r.minWeight),
+                      max: formatNumber(r.maxWeight),
+                    })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-2">
+                  <StatusBadge status={r.status} />
+                  {deleteButton(r)}
+                </div>
               </div>
-              <div className="flex shrink-0 flex-col items-end gap-2">
-                <StatusBadge status={r.status} />
-                {columns.at(-1)?.cell(r)}
-              </div>
-            </div>
-          )}
-        />
+            )}
+          />
+          <LoadSentinel
+            hasMore={Boolean(items.hasNextPage)}
+            loading={items.isFetchingNextPage}
+            onLoad={loadMore}
+            remaining={items.remaining}
+          />
+        </div>
       )}
 
       <CreateItemDialog open={creating} onOpenChange={setCreating} />
-      <Dialog
+      <ConfirmDialog
+        qa="confirm-delete"
         open={toDelete !== null}
         onOpenChange={(o) => !o && setToDelete(null)}
         title={t('items.confirmDeleteTitle', { name: toDelete?.name ?? '' })}
         description={t('items.confirmDeleteBody')}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setToDelete(null)}>
-              {t('common.cancel')}
-            </Button>
-            <Button variant="danger" onClick={confirmDelete} disabled={remove.isPending}>
-              {t('common.delete')}
-            </Button>
-          </>
-        }
-      >
-        {null}
-      </Dialog>
-    </section>
+        confirmLabel={t('common.delete')}
+        danger
+        pending={remove.isPending}
+        onConfirm={confirmDelete}
+      />
+    </Page>
   );
 }

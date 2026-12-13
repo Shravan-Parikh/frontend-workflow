@@ -1,10 +1,6 @@
-import { RequirePermission } from '@/features/auth';
 import { ItemsPanel } from '@/features/items';
 
+/** Thin page: the route (src/app/routes/items.tsx) already checks `items.view`. */
 export function ItemsPage() {
-  return (
-    <RequirePermission action="items.view">
-      <ItemsPanel />
-    </RequirePermission>
-  );
+  return <ItemsPanel />;
 }

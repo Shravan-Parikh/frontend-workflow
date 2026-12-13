@@ -1,6 +1,16 @@
 import { forwardRef, useId, type InputHTMLAttributes, type ReactNode } from 'react';
 import { cn } from '@/shared/lib/cn';
 
+/** The input box look, shared by Field, Select and DatePicker triggers so they line up in a form. */
+export const fieldBox = (error?: boolean) =>
+  cn(
+    'h-10 w-full min-w-0 rounded-md border bg-surface px-3 text-body text-fg placeholder:text-subtle',
+    error ? 'border-danger' : 'border-border-strong',
+  );
+
+/** The label look, shared by Field, Select and DatePicker. */
+export const labelClass = 'text-body-sm font-medium text-fg';
+
 type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   label: string;
   hint?: string;
@@ -20,7 +30,7 @@ export const Field = forwardRef<HTMLInputElement, FieldProps>(function Field(
   const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(' ') || undefined;
   return (
     <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
-      <label htmlFor={inputId} className="text-body-sm font-medium text-fg">
+      <label htmlFor={inputId} className={labelClass}>
         {label}
       </label>
       <div className="relative">
@@ -29,11 +39,7 @@ export const Field = forwardRef<HTMLInputElement, FieldProps>(function Field(
           id={inputId}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy}
-          className={cn(
-            'h-10 w-full min-w-0 rounded-md border bg-surface px-3 text-body text-fg placeholder:text-subtle',
-            error ? 'border-danger' : 'border-border-strong',
-            endAdornment ? 'pr-11' : null,
-          )}
+          className={cn(fieldBox(!!error), endAdornment ? 'pr-11' : null)}
           {...props}
         />
         {endAdornment ? (

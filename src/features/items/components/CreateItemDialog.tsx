@@ -60,7 +60,7 @@ export function CreateItemDialog({
           <Button variant="secondary" onClick={() => close(false)}>
             {t('common.cancel')}
           </Button>
-          <Button type="submit" form="create-item-form" disabled={create.isPending}>
+          <Button data-qa="submit" type="submit" form="create-item-form" disabled={create.isPending}>
             {t('common.save')}
           </Button>
         </>

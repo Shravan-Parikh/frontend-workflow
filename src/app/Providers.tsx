@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, type ReactNode } from 'react';
-import { Toaster } from 'react-hot-toast';
+import { ToastBar, Toaster } from 'react-hot-toast';
 import { isMockEnabled } from '@/shared/config/runtime';
 import { I18nProvider, LOCALES, useI18n, type Locale } from '@/shared/i18n/i18n';
 import { ThemeProvider, useTheme } from '@/shared/theme/theme';
@@ -31,11 +31,20 @@ export function Providers({ children }: { children: ReactNode }) {
           <GateHooks />
           {children}
           <Toaster
-            position="top-center"
+            position="bottom-center"
+            // Above the docked page footer (AppShell sets --toast-offset from its height).
+            containerStyle={{ bottom: 'calc(var(--toast-offset, 0rem) + 1rem)' }}
             toastOptions={{
-              className: '!bg-surface !text-fg !text-body !shadow-overlay !border !border-border',
+              className: '!bg-surface !text-fg !text-body !shadow-raised !border !border-border',
             }}
-          />
+          >
+            {/* data-qa="toast": the gate's toast checks and flows find every toast by it. */}
+            {(toast) => (
+              <div data-qa="toast">
+                <ToastBar toast={toast} />
+              </div>
+            )}
+          </Toaster>
         </QueryClientProvider>
       </I18nProvider>
     </ThemeProvider>

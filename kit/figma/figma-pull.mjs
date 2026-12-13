@@ -3,13 +3,18 @@
  * Figma pull — turns the Figma links in project.config.json into files in design-ref/, so every
  * value is measured, not guessed, and nothing depends on re-reading Figma later:
  *
- *   design-ref/inventory.json        every frame: id, page, name, size, viewport class, png, spec
+ *   design-ref/file-index.json       every page / section / frame of the file (written first, cached)
+ *   design-ref/inventory.json        every frame in scope (listed up front, before any spec is pulled):
+ *                                    slug, id, page, section, name, path, size, viewport class, png,
+ *                                    spec, pulled. Match copies by section + name (+ id), not by slug:
+ *                                    slugs are cut at 60 chars and get -2/-3 suffixes.
  *   design-ref/frames/<slug>.json    compact spec tree per frame: layout, spacing, sizes, colours,
  *                                    type, radius, shadows, text content, component names, links
  *   design-ref/png/<slug>.png        2x export of each frame (for pixel diff and for looking at)
  *   design-ref/tokens-observed.json  every colour / font / size / radius / gap / shadow used, with counts
  *   design-ref/flows.json            prototype links: which element goes to which frame
  *   design-ref/assets/               images used in fills + nodes the designer marked for export
+ *   design-ref/figma-pull.log        this run's progress (appended; qa-report/ is the gate's)
  *
  * Needs a Figma personal access token (Figma → Settings → Security → Personal access tokens,
  * scope "File content: read"). The developer puts it in .env.local as FIGMA_TOKEN=... themselves.
@@ -19,16 +24,32 @@
  *   node kit/figma/figma-pull.mjs                      all links in project.config.json
  *   node kit/figma/figma-pull.mjs <figma-url> [...]    specific links
  *   node kit/figma/figma-pull.mjs --no-png             skip image exports (faster)
- *   node kit/figma/figma-pull.mjs --selftest           check the spec extraction offline
+ *   node kit/figma/figma-pull.mjs --refresh            re-index and re-pull everything
+ *   node kit/figma/figma-pull.mjs --selftest           offline: spec extraction + a whole pull against
+ *                                                      a fake Figma API (429s, network errors, a lost PNG)
+ * Resumable: the file index is cached in file-index.json, frames already pulled are skipped.
+ * Rate limits (HTTP 429) and network errors back off exponentially (cap 120 s, 14 tries).
+ * Exit 3 when some specs or PNGs are still missing at the end (run it again: it fetches only those).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const REF = path.join(ROOT, 'design-ref');
+let REF = path.join(ROOT, 'design-ref');
 const argv = process.argv.slice(2);
 const has = (f) => argv.includes(f);
+
+/** Progress goes to the console and to design-ref/figma-pull.log (the gate never touches design-ref/). */
+let logFile = null;
+function log(...parts) {
+  const line = parts.join(' ');
+  console.log(line);
+  if (logFile) fs.appendFileSync(logFile, `${line}\n`);
+}
+// Waits scale down in the offline self-test.
+let WAIT_SCALE = 1;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms * WAIT_SCALE));
 
 // ------------------------------------------------------------ utilities ---
 
@@ -68,12 +89,27 @@ export function parseFigmaUrl(url) {
 }
 
 let TOKEN = null;
+const MAX_TRIES = 14;
+/** Exponential backoff: 5 s, 10 s, 20 s … capped at 120 s, never shorter than Retry-After. */
+export const backoff = (attempt, retryAfter) => Math.min(120, Math.max(Number(retryAfter) || 0, 5 * 2 ** Math.min(attempt, 5))) * 1000;
+
 async function api(p, attempt = 0) {
-  const res = await fetch(`https://api.figma.com/v1${p}`, { headers: { 'X-Figma-Token': TOKEN } });
-  if (res.status === 429 && attempt < 5) {
-    const wait = Number(res.headers.get('retry-after') ?? 10) * 1000;
-    console.log(`  rate limited, waiting ${wait / 1000}s`);
-    await new Promise((r) => setTimeout(r, wait));
+  let res;
+  try {
+    res = await fetch(`https://api.figma.com/v1${p}`, { headers: { 'X-Figma-Token': TOKEN } });
+  } catch (err) {
+    // "fetch failed" (network blip, DNS, reset): retry like a rate limit.
+    if (attempt + 1 >= MAX_TRIES) throw new Error(`network error after ${MAX_TRIES} tries for ${p.slice(0, 80)}: ${err.message}`);
+    const wait = backoff(attempt);
+    log(`  network error (${err.message}), retrying in ${wait / 1000}s (try ${attempt + 2}/${MAX_TRIES})`);
+    await sleep(wait);
+    return api(p, attempt + 1);
+  }
+  if ((res.status === 429 || res.status >= 500) && attempt + 1 < MAX_TRIES) {
+    // A token shared by parallel runs keeps hitting the limit with short waits.
+    const wait = backoff(attempt, res.headers.get('retry-after'));
+    log(`  ${res.status === 429 ? 'rate limited' : `Figma ${res.status}`}, waiting ${wait / 1000}s (try ${attempt + 2}/${MAX_TRIES})`);
+    await sleep(wait);
     return api(p, attempt + 1);
   }
   if (res.status === 403)
@@ -88,11 +124,20 @@ async function api(p, attempt = 0) {
   return res.json();
 }
 
-async function download(url, file) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`download ${res.status}`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+/** Image download (S3 URLs from the images endpoint), with a few retries for network blips. */
+async function download(url, file, tries = 4) {
+  for (let i = 0; ; i++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`download ${res.status}`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+      return;
+    } catch (err) {
+      if (i + 1 >= tries) throw err;
+      await sleep(2000 * (i + 1));
+    }
+  }
 }
 
 // ------------------------------------------------------ spec extraction ---
@@ -273,12 +318,15 @@ const argVal = (f) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 
-/** Every frame under the given nodes, descending through sections (nested too). */
-async function framesUnder(fileKey, roots) {
+/** Every frame under the given nodes, descending through sections (nested too). Prints progress. */
+async function framesUnder(fileKey, roots, label = 'indexing') {
   const out = [];
   let queue = roots;
+  let level = 0;
+  let visited = 0;
   while (queue.length) {
     const next = [];
+    level++;
     for (let i = 0; i < queue.length; i += 40) {
       const chunk = queue.slice(i, i + 40);
       const res = await api(
@@ -294,11 +342,15 @@ async function framesUnder(fileKey, roots) {
         } else if (FRAME_TYPES.includes(n.type))
           out.push({ id: n.id, page: t.page, section: t.section ?? null, name: n.name, type: n.type, w: round(n.absoluteBoundingBox?.width ?? 0), h: round(n.absoluteBoundingBox?.height ?? 0) });
       }
+      visited += chunk.length;
+      log(`  ${label}: level ${level}, ${Math.min(i + 40, queue.length)}/${queue.length} node(s) · ${visited} visited · ${out.length} frame(s) found`);
     }
     queue = next;
   }
   return out;
 }
+
+const framePath = (f) => [f.page, f.section, f.name].filter(Boolean).join(' / ');
 
 /**
  * Scope. A link with a node-id is a pointer INTO the design, not the scope of the job: by default the
@@ -309,28 +361,49 @@ async function framesUnder(fileKey, roots) {
  */
 async function pull(links) {
   fs.mkdirSync(path.join(REF, 'frames'), { recursive: true });
+  logFile = path.join(REF, 'figma-pull.log');
+  fs.appendFileSync(logFile, `\n=== figma-pull ${new Date().toISOString()} ${argv.filter((a) => !a.startsWith('http')).join(' ')}\n`);
   const scope = argVal('--scope') ?? 'page';
   const extraPages = argv.flatMap((a, i) => (argv[i - 1] === '--page' ? [a] : []));
   const refresh = has('--refresh');
-  const inventory = fs.existsSync(path.join(REF, 'inventory.json'))
-    ? JSON.parse(fs.readFileSync(path.join(REF, 'inventory.json'), 'utf8'))
-    : { frames: [] };
+  const inventoryFile = path.join(REF, 'inventory.json');
+  const inventory = fs.existsSync(inventoryFile) ? JSON.parse(fs.readFileSync(inventoryFile, 'utf8')) : { frames: [] };
   const byId = new Map(inventory.frames.map((f) => [`${f.fileKey}:${f.id}`, f]));
   const usedSlugs = new Set(inventory.frames.map((f) => f.slug));
+  const saveInventory = () => {
+    inventory.frames = [...byId.values()];
+    fs.writeFileSync(inventoryFile, JSON.stringify(inventory, null, 1));
+  };
+  const indexFile = path.join(REF, 'file-index.json');
+  const previousIndex = fs.existsSync(indexFile) ? JSON.parse(fs.readFileSync(indexFile, 'utf8')) : { files: [] };
   const fileIndex = { indexedAt: new Date().toISOString(), files: [] };
+  // Other files indexed earlier (not in this run's links) stay in the index.
+  const writeIndex = () => {
+    const keys = new Set(fileIndex.files.map((f) => f.fileKey));
+    const kept = (previousIndex.files ?? []).filter((f) => !keys.has(f.fileKey));
+    fs.writeFileSync(indexFile, JSON.stringify({ ...fileIndex, files: [...kept, ...fileIndex.files] }, null, 1));
+  };
+  const missingSpecs = [];
+  let missingPngs = [];
 
   for (const link of links) {
     const { fileKey, nodeId } = parseFigmaUrl(link);
-    console.log(`\n▸ ${fileKey}${nodeId ? ` node ${nodeId}` : ''} (scope: ${scope})`);
+    log(`\n▸ ${fileKey}${nodeId ? ` node ${nodeId}` : ''} (scope: ${scope})`);
     const meta = await api(`/files/${fileKey}?depth=2`);
     const pages = meta.document.children;
-    console.log(`  file "${meta.name}", ${pages.length} page(s): ${pages.map((p) => p.name).join(' · ')}`);
+    log(`  file "${meta.name}", ${pages.length} page(s): ${pages.map((p) => p.name).join(' · ')}`);
 
     // 1. Index the whole file: every page, every section, every frame (names and sizes only).
-    const all = await framesUnder(
-      fileKey,
-      pages.map((p) => ({ id: p.id, page: p.name })),
-    );
+    //    Reused from an earlier run's file-index.json unless --refresh, so a resumed pull doesn't re-index.
+    const cached = refresh ? null : (previousIndex.files ?? []).find((f) => f.fileKey === fileKey && f.pages?.every((p) => p.list));
+    if (cached) log(`  file index: cached (${cached.indexedAt ?? previousIndex.indexedAt}) — --refresh to re-index`);
+    else log(`  indexing ${pages.length} page(s) …`);
+    const all = cached
+      ? cached.pages.flatMap((p) => p.list.map((f) => ({ ...f, page: p.name })))
+      : await framesUnder(
+          fileKey,
+          pages.map((p) => ({ id: p.id, page: p.name })),
+        );
     const pageOfNode = nodeId
       ? (pages.find((p) => p.id === nodeId || p.children?.some((c) => c.id === nodeId))?.name ??
         all.find((f) => f.id === nodeId)?.page)
@@ -338,6 +411,7 @@ async function pull(links) {
     fileIndex.files.push({
       fileKey,
       name: meta.name,
+      indexedAt: cached?.indexedAt ?? new Date().toISOString(),
       linkedNode: nodeId,
       linkedPage: pageOfNode ?? null,
       pages: pages.map((p) => {
@@ -351,8 +425,11 @@ async function pull(links) {
         };
       }),
     });
+    // Written now, before any spec or PNG: intake reads it while the rest is still coming.
+    writeIndex();
     for (const p of fileIndex.files.at(-1).pages)
-      console.log(`  ${p.name === pageOfNode ? '★' : ' '} ${p.name}: ${p.frames} frame(s), ${p.sections.length} section(s)`);
+      log(`  ${p.name === pageOfNode ? '★' : ' '} ${p.name}: ${p.frames} frame(s), ${p.sections.length} section(s)`);
+    log(`  → design-ref/file-index.json`);
     if (has('--index-only')) continue;
 
     // 2. What to pull.
@@ -363,42 +440,68 @@ async function pull(links) {
       if (!n) throw new Error(`Node ${nodeId} not found in ${fileKey}`);
       targets = FRAME_TYPES.includes(n.type)
         ? all.filter((f) => f.id === nodeId).concat(all.some((f) => f.id === nodeId) ? [] : [{ id: nodeId, page: pageOfNode, name: n.name }])
-        : await framesUnder(fileKey, [{ id: nodeId, page: pageOfNode }]);
+        : await framesUnder(fileKey, [{ id: nodeId, page: pageOfNode }], 'linked node');
     } else {
       const wanted = new Set([...(pageOfNode ? [pageOfNode] : pages.map((p) => p.name)), ...extraPages]);
       targets = all.filter((f) => wanted.has(f.page));
     }
-    const todo = targets.filter((t) => {
-      const ex = byId.get(`${fileKey}:${t.id}`);
-      return refresh || !ex || !fs.existsSync(path.join(REF, ex.spec));
-    });
-    console.log(`  ${targets.length} frame(s) in scope, ${targets.length - todo.length} already pulled, ${todo.length} to pull`);
 
-    // 3. Full trees, in batches, with geometry (3 batches at a time).
+    // 3. Every targeted frame goes into inventory.json now, before its spec is pulled, so coverage
+    //    and intake see the whole scope from the start (run 4: 38 frames were on disk but not listed).
+    for (const t of targets) {
+      const key = `${fileKey}:${t.id}`;
+      const ex = byId.get(key);
+      if (ex) {
+        Object.assign(ex, { page: t.page, section: t.section ?? null, path: framePath({ ...ex, page: t.page, section: t.section }) });
+        continue;
+      }
+      let s = slug(`${t.page ? `${t.page}-` : ''}${t.name}`);
+      const base = s;
+      for (let k = 2; usedSlugs.has(s); k++) s = `${base}-${k}`;
+      usedSlugs.add(s);
+      byId.set(key, {
+        slug: s,
+        id: t.id,
+        fileKey,
+        page: t.page,
+        section: t.section ?? null,
+        name: t.name,
+        path: framePath(t),
+        type: t.type ?? null,
+        w: t.w ?? 0,
+        h: t.h ?? 0,
+        viewport: viewportClass(t.w ?? 0),
+        png: `${s}.png`,
+        spec: `frames/${s}.json`,
+        pulled: false,
+        exports: [],
+        images: [],
+      });
+    }
+    saveInventory();
+    const todo = targets.filter((t) => refresh || !fs.existsSync(path.join(REF, byId.get(`${fileKey}:${t.id}`).spec)));
+    log(`  ${targets.length} frame(s) in scope (all listed in design-ref/inventory.json), ${targets.length - todo.length} already pulled, ${todo.length} to pull`);
+
+    // 4. Full trees, in batches, with geometry. A batch that still fails after the API's own retries
+    //    is retried once more frame by frame; what is left is reported at the end (exit 3).
     const fresh = [];
     const batches = [];
     for (let i = 0; i < todo.length; i += 8) batches.push(todo.slice(i, i + 8));
     let done = 0;
-    const runBatch = async (batch) => {
+    const pullSpecs = async (batch) => {
       const res = await api(`/files/${fileKey}/nodes?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}`);
       for (const t of batch) {
-        const entry = res.nodes[t.id];
+        const entry = res.nodes?.[t.id];
         const n = entry?.document;
         if (!n) continue;
         const ctx = newCtx(entry.components ?? {});
         ctx.frameName = n.name;
         const spec = specOf(n, n.absoluteBoundingBox, ctx);
-        let s = slug(`${t.page ? `${t.page}-` : ''}${n.name}`);
-        const existing = byId.get(`${fileKey}:${n.id}`);
-        if (existing) s = existing.slug;
-        else {
-          let k = 2;
-          const base = s;
-          while (usedSlugs.has(s)) s = `${base}-${k++}`;
-          usedSlugs.add(s);
-        }
+        const row = byId.get(`${fileKey}:${t.id}`);
+        const w = round(n.absoluteBoundingBox?.width ?? 0);
+        const h = round(n.absoluteBoundingBox?.height ?? 0);
         fs.writeFileSync(
-          path.join(REF, 'frames', `${s}.json`),
+          path.join(REF, row.spec),
           JSON.stringify(
             {
               frame: n.name,
@@ -406,6 +509,7 @@ async function pull(links) {
               fileKey,
               page: t.page,
               section: t.section ?? null,
+              path: row.path,
               spec,
               _counts: ctx.counts,
               _texts: ctx.texts,
@@ -415,65 +519,75 @@ async function pull(links) {
             1,
           ),
         );
-        const w = round(n.absoluteBoundingBox?.width ?? 0);
-        const h = round(n.absoluteBoundingBox?.height ?? 0);
-        const row = {
-          slug: s,
-          id: n.id,
-          fileKey,
-          page: t.page,
-          section: t.section ?? null,
+        Object.assign(row, {
           name: n.name,
+          path: framePath({ page: t.page, section: t.section, name: n.name }),
           type: n.type,
           w,
           h,
           viewport: viewportClass(w),
-          png: `${s}.png`,
-          spec: `frames/${s}.json`,
+          pulled: true,
           exports: ctx.exports,
           images: [...ctx.images],
-        };
-        byId.set(`${fileKey}:${n.id}`, row);
+        });
         fresh.push(row);
       }
-      done += batch.length;
-      process.stdout.write(`  specs ${done}/${todo.length}\n`);
     };
-    for (let i = 0; i < batches.length; i += 3) {
-      await Promise.all(batches.slice(i, i + 3).map(runBatch));
-      // Save as we go, so a stopped pull resumes where it was.
-      if (i % 30 === 0) {
-        inventory.frames = [...byId.values()];
-        fs.writeFileSync(path.join(REF, 'inventory.json'), JSON.stringify(inventory, null, 1));
+    const runBatch = async (batch) => {
+      try {
+        await pullSpecs(batch);
+      } catch (err) {
+        log(`  ! spec batch failed (${err.message.slice(0, 120)}), retrying frame by frame`);
+        for (const t of batch) await pullSpecs([t]).catch((e) => log(`  ! spec ${framePath(t)}: ${e.message.slice(0, 120)}`));
       }
+      done += batch.length;
+      log(`  specs ${done}/${todo.length}`);
+    };
+    const parallel = Math.max(1, Number(process.env.FIGMA_PARALLEL ?? 1));
+    for (let i = 0; i < batches.length; i += parallel) {
+      await Promise.all(batches.slice(i, i + parallel).map(runBatch));
+      // Save as we go, so a stopped pull resumes where it was.
+      saveInventory();
     }
+    for (const t of targets)
+      if (!fs.existsSync(path.join(REF, byId.get(`${fileKey}:${t.id}`).spec))) missingSpecs.push(byId.get(`${fileKey}:${t.id}`));
 
-    // 4. PNGs (also for frames pulled earlier whose PNG is missing), image fills, marked exports.
+    // 5. PNGs (also for frames pulled earlier whose PNG is missing), image fills, marked exports.
+    //    Each batch is retried; frames still without a PNG get a second pass, then are reported.
     if (!has('--no-png')) {
       fs.mkdirSync(path.join(REF, 'png'), { recursive: true });
       const inScope = new Set(targets.map((t) => t.id));
-      const needPng = [...byId.values()].filter(
-        (f) => f.fileKey === fileKey && inScope.has(f.id) && (refresh || !fs.existsSync(path.join(REF, 'png', f.png))),
-      );
-      for (let i = 0; i < needPng.length; i += 20) {
-        const batch = needPng.slice(i, i + 20);
-        const res = await api(
-          `/images/${fileKey}?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}&format=png&scale=2`,
-        ).catch((e) => (console.log(`  ! png batch: ${e.message}`), {}));
-        await Promise.all(
-          batch.map((b) =>
-            res.images?.[b.id]
-              ? download(res.images[b.id], path.join(REF, 'png', b.png)).catch((e) =>
-                  console.log(`  ! png ${b.name}: ${e.message}`),
-                )
-              : null,
-          ),
+      const lacking = () =>
+        [...byId.values()].filter(
+          (f) => f.fileKey === fileKey && inScope.has(f.id) && !fs.existsSync(path.join(REF, 'png', f.png)),
         );
-        process.stdout.write(`  png ${Math.min(i + 20, needPng.length)}/${needPng.length}\n`);
+      const firstPass = refresh ? [...byId.values()].filter((f) => f.fileKey === fileKey && inScope.has(f.id)) : lacking();
+      for (const [pass, list] of [[1, firstPass], [2, null]]) {
+        const needPng = list ?? lacking();
+        if (!needPng.length) break;
+        if (pass === 2) log(`  ${needPng.length} PNG(s) still missing, second pass`);
+        for (let i = 0; i < needPng.length; i += 20) {
+          const batch = needPng.slice(i, i + 20);
+          const url = `/images/${fileKey}?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}&format=png&scale=2`;
+          let res = null;
+          for (let attempt = 1; attempt <= 3 && !res; attempt++) {
+            res = await api(url).catch((e) => (log(`  ! png batch (try ${attempt}/3): ${e.message.slice(0, 120)}`), null));
+            if (!res && attempt < 3) await sleep(5000 * attempt);
+          }
+          await Promise.all(
+            batch.map((b) =>
+              res?.images?.[b.id]
+                ? download(res.images[b.id], path.join(REF, 'png', b.png)).catch((e) => log(`  ! png ${b.name}: ${e.message}`))
+                : null,
+            ),
+          );
+          log(`  png ${Math.min(i + 20, needPng.length)}/${needPng.length}${pass === 2 ? ' (second pass)' : ''}`);
+        }
       }
+      missingPngs = missingPngs.concat(lacking());
       const refs = new Set(fresh.flatMap((f) => f.images));
       if (refs.size) {
-        const fills = await api(`/files/${fileKey}/images`);
+        const fills = await api(`/files/${fileKey}/images`).catch((e) => (log(`  ! image fills: ${e.message}`), {}));
         for (const ref of refs) {
           const url = fills.meta?.images?.[ref];
           if (url)
@@ -487,7 +601,7 @@ async function pull(links) {
           const batch = list.slice(i, i + 50);
           const res = await api(
             `/images/${fileKey}?ids=${encodeURIComponent(batch.map((b) => b.id).join(','))}&format=${fmt}${fmt === 'png' ? '&scale=2' : ''}`,
-          );
+          ).catch((e) => (log(`  ! ${fmt} exports: ${e.message}`), {}));
           for (const b of batch)
             if (res.images?.[b.id])
               await download(res.images[b.id], path.join(REF, 'assets', `${slug(b.name)}.${fmt}`)).catch(
@@ -496,13 +610,13 @@ async function pull(links) {
         }
       }
       if (refs.size || exports.length)
-        console.log(`  ${refs.size} image fill(s), ${exports.length} marked export(s) → design-ref/assets/`);
+        log(`  ${refs.size} image fill(s), ${exports.length} marked export(s) → design-ref/assets/`);
     }
   }
 
-  fs.writeFileSync(path.join(REF, 'file-index.json'), JSON.stringify(fileIndex, null, 1));
+  writeIndex();
   if (has('--index-only')) {
-    console.log('\nWrote design-ref/file-index.json (every page / section / frame). Nothing pulled (--index-only).');
+    log('\nWrote design-ref/file-index.json (every page / section / frame). Nothing pulled (--index-only).');
     return;
   }
 
@@ -543,16 +657,23 @@ async function pull(links) {
     path.join(REF, 'tokens-observed.json'),
     JSON.stringify({ ...sorted, sampleTextFound: placeholders }, null, 1),
   );
-  console.log(
+  log(
     `\n${inventory.frames.length} frames in design-ref/inventory.json · ${flows.length} prototype links · tokens in design-ref/tokens-observed.json`,
   );
   if (placeholders.length)
-    console.log(
-      `! Figma sample text found (ask the designer for real copy): ${placeholders.slice(0, 5).join(' | ')}`,
-    );
+    log(`! Figma sample text found (ask the designer for real copy): ${placeholders.slice(0, 5).join(' | ')}`);
+  for (const [what, list] of [['spec', missingSpecs], ['PNG', missingPngs]]) {
+    if (!list.length) continue;
+    log(`! ${list.length} frame ${what}(s) missing — run the pull again (it fetches only these):`);
+    for (const f of list.slice(0, 40)) log(`    ${f.path ?? f.name} (${f.id})`);
+    if (list.length > 40) log(`    … ${list.length - 40} more`);
+    process.exitCode = 3;
+  }
+  if (!missingSpecs.length && !missingPngs.length) log('✓ every frame in scope has a spec' + (has('--no-png') ? '' : ' and a PNG'));
+  return { missingSpecs, missingPngs };
 }
 
-function selfTest() {
+async function selfTest() {
   const frame = {
     id: '1:1',
     name: 'Items',
@@ -620,12 +741,121 @@ function selfTest() {
     ['hidden dropped', s.children.length === 3],
     ['url parse', parseFigmaUrl('https://www.figma.com/design/AbC123/App?node-id=12-34').nodeId === '12:34'],
   ];
+  checks.push(
+    ['backoff doubles from 5 s', backoff(0) === 5000 && backoff(1) === 10000 && backoff(3) === 40000],
+    ['backoff capped at 120 s', backoff(13) === 120000 && backoff(0, 999) === 120000],
+    ['backoff honours Retry-After', backoff(0, 30) === 30000],
+  );
+  checks.push(...(await fakePullTest()));
   let ok = true;
   for (const [name, pass] of checks) {
     ok &&= pass;
     console.log(`${pass ? '✓' : '✗'} ${name}`);
   }
   process.exit(ok ? 0 : 1);
+}
+
+/**
+ * A whole pull against a fake Figma API, offline: one rate limit, one network error, one 500 on an
+ * image batch, one PNG that only renders on the second pass and one that never renders. Then a
+ * resumed run, which must not re-index or re-pull specs.
+ */
+async function fakePullTest() {
+  const os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'figma-pull-selftest-'));
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  const box = (x, w, h) => ({ x, y: 0, width: w, height: h });
+  const long = 'Shopfloor dispatch confirmation with a very long frame name that goes past sixty chars';
+  const frames = {
+    '1:1': { id: '1:1', name: 'Home', type: 'FRAME', absoluteBoundingBox: box(0, 390, 844) },
+    '1:2': { id: '1:2', name: long, type: 'FRAME', absoluteBoundingBox: box(400, 390, 844) },
+    '1:3': { id: '1:3', name: long, type: 'FRAME', absoluteBoundingBox: box(800, 390, 844) },
+    '1:9': { id: '1:9', name: 'Home desktop', type: 'FRAME', absoluteBoundingBox: box(0, 1440, 900) },
+    '2:1': { id: '2:1', name: 'Old home', type: 'FRAME', absoluteBoundingBox: box(0, 390, 844) },
+  };
+  const containers = {
+    '0:1': { id: '0:1', name: 'App', type: 'CANVAS', children: [{ id: '1:0' }, frames['1:9']] },
+    '0:2': { id: '0:2', name: 'Old', type: 'CANVAS', children: [frames['2:1']] },
+    '1:0': { id: '1:0', name: 'Mobile', type: 'SECTION', children: [frames['1:1'], frames['1:2'], frames['1:3']] },
+  };
+  containers['0:1'].children[0] = { id: '1:0', type: 'SECTION', name: 'Mobile' };
+  const calls = { meta: 0, index: 0, specs: 0, images: 0 };
+  const seen = {};
+  const resp = (status, body, headers = {}) => ({
+    status,
+    ok: status < 400,
+    headers: { get: (k) => headers[k.toLowerCase()] ?? null },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
+  });
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    if (u.host === 'fake.s3') return resp(200, null);
+    const ids = (u.searchParams.get('ids') ?? '').split(',').filter(Boolean);
+    if (/\/files\/FAKE$/.test(u.pathname)) {
+      if (calls.meta++ === 0) return resp(429, {}, { 'retry-after': '1' });
+      return resp(200, { name: 'Fake', document: { children: [{ id: '0:1', name: 'App', type: 'CANVAS', children: [{ id: '1:0' }] }, { id: '0:2', name: 'Old', type: 'CANVAS', children: [] }] } });
+    }
+    if (/\/files\/FAKE\/nodes$/.test(u.pathname) && u.searchParams.get('depth') === '1') {
+      calls.index++;
+      return resp(200, { nodes: Object.fromEntries(ids.map((id) => [id, { document: containers[id] ?? frames[id] }])) });
+    }
+    if (/\/files\/FAKE\/nodes$/.test(u.pathname)) {
+      if (calls.specs++ === 0) {
+        seen.inventoryAtFirstSpec = JSON.parse(fs.readFileSync(path.join(dir, 'inventory.json'), 'utf8')).frames.length;
+        seen.indexAtFirstSpec = fs.existsSync(path.join(dir, 'file-index.json'));
+        throw new TypeError('fetch failed');
+      }
+      return resp(200, { nodes: Object.fromEntries(ids.map((id) => [id, { document: frames[id], components: {} }])) });
+    }
+    if (/\/images\/FAKE$/.test(u.pathname)) {
+      if (calls.images++ === 0) return resp(500, {});
+      // 1:2 never renders; 1:3 renders only when asked on its own (second pass).
+      const images = Object.fromEntries(ids.map((id) => [id, id === '1:2' || (id === '1:3' && ids.length > 2) ? null : `https://fake.s3/${id}.png`]));
+      return resp(200, { images });
+    }
+    return resp(404, {});
+  };
+  const prevRef = REF;
+  const prevExit = process.exitCode;
+  REF = dir;
+  WAIT_SCALE = 0;
+  console.log = () => {};
+  const out = [];
+  try {
+    const link = 'https://www.figma.com/design/FAKE/App?node-id=1-1';
+    const r1 = await pull([link]);
+    const inv = JSON.parse(fs.readFileSync(path.join(dir, 'inventory.json'), 'utf8')).frames;
+    const idx = JSON.parse(fs.readFileSync(path.join(dir, 'file-index.json'), 'utf8'));
+    const longRows = inv.filter((f) => f.name === long);
+    const before = { ...calls };
+    const r2 = await pull([link]);
+    out.push(
+      ['pull: 429 and network errors retried', calls.meta >= 2 && inv.every((f) => f.pulled)],
+      ['pull: file-index.json written before the first spec request', seen.indexAtFirstSpec === true],
+      ['pull: inventory lists every targeted frame before specs', seen.inventoryAtFirstSpec === 4],
+      ['pull: index covers every page', idx.files[0].pages.length === 2 && idx.files[0].pages[1].frames === 1],
+      ['pull: inventory rows carry section + name + id + path', longRows.length === 2 && longRows.every((f) => f.section === 'Mobile' && f.id && f.path === `App / Mobile / ${long}`)],
+      ['pull: truncated slugs stay unique', new Set(inv.map((f) => f.slug)).size === inv.length && longRows.some((f) => /-2$/.test(f.slug))],
+      ['pull: second PNG pass fetches what the first missed', fs.existsSync(path.join(dir, 'png', inv.find((f) => f.id === '1:3').png))],
+      ['pull: PNG that never renders is reported (exit 3)', r1.missingPngs.length === 1 && r1.missingPngs[0].id === '1:2' && process.exitCode === 3],
+      ['pull: log is in design-ref/figma-pull.log', /rate limited/.test(fs.readFileSync(path.join(dir, 'figma-pull.log'), 'utf8'))],
+      ['resume: index cached, no specs re-pulled', calls.index === before.index && calls.specs === before.specs && r2.missingPngs.length === 1],
+    );
+  } catch (err) {
+    out.push([`pull against fake API threw: ${err.message}`, false]);
+  } finally {
+    console.log = realLog;
+    globalThis.fetch = realFetch;
+    REF = prevRef;
+    WAIT_SCALE = 1;
+    logFile = null;
+    process.exitCode = prevExit;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return out;
 }
 
 async function main() {

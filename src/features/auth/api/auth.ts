@@ -1,6 +1,6 @@
-import { useMutation } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
+import { useSubmitMutation } from '@/shared/api/mutation';
 import { request } from '@/shared/lib/http';
 import { session, SessionSchema, type Session } from '@/shared/lib/session';
 
@@ -11,7 +11,7 @@ export const login = (input: LoginInput, signal?: AbortSignal) =>
   request('/auth/login', SessionSchema, { method: 'POST', json: input, signal });
 
 export function useLogin() {
-  return useMutation({
+  return useSubmitMutation({
     mutationFn: (input: LoginInput) => login(input),
     onSuccess: (s) => session.set(s),
   });

@@ -47,6 +47,8 @@ Also list:
 - **Fonts**: from `tokens-observed.json` → `fontFamily`.
 - **Sample text** found in Figma (`tokens-observed.json` → `sampleTextFound`).
 - **API**: read `project.config.json` → `api.docs` **and** `api.source` (an existing backend or frontend). If there is a source, read its routes/controllers or its `api/`/`services/` layer and write `docs/api/endpoints.md`: method, path, request and response fields (with nullability and enums), errors, auth. That list, not a contract you design, is what the Zod schemas and MSW handlers are built from (run 3 of RM-PM invented its API while a ~150-endpoint backend existed; most of its data layer would need rewriting). Also note what the existing app does that Figma doesn't show: polling, devices (camera, stream, scanner), heartbeat, business rules in its code — each becomes a developer question.
+- **`api.source` branch**: check out (or `git -C <source> branch --show-current`) the branch `project.config.json` names before reading it, and warn in PROGRESS if it differs (DigiScrapyard run 1 read a different branch). Note the source's HEAD commit in `docs/api/endpoints.md`; if it moves during the run, re-read the changed files.
+
 - **Existing app** (an `api.source` that is a frontend, or a hosted current version): if it runs locally, fill `qa/compare.config.json` from `kit/compare/compare.config.example.json` and run `npm run qa:compare -- --only crawl` on it. Its crashes, blank pages and scroll bugs are the baseline the rebuild must beat; its screens that Figma lacks go into SCREENS.md as developer questions.
 - **API docs**: read the API docs in `project.config.json` → `api`. Map each screen's data to endpoints. List screens with no endpoint and endpoints with no screen, and fields the design shows that the API doesn't return (and vice versa).
 
@@ -56,3 +58,6 @@ Coverage check before moving on: every frame in `inventory.json` appears in `SCR
 
 ## 4. Hand over to the question rounds
 Update `PROGRESS.md` (phase 0 done, counts per role/area, time). Then load `ask-designer`.
+
+## When an app exists today
+Run it at intake (see the `side-by-side` skill, step 1) and write `docs/EXISTING-APP.md`: per role, every screen with its actions, fields, filters, search fields, exports, totals, validation rules and what happens after each submit. This is a build input next to Figma: the rebuild must do at least that (differences go to the developer questions). The DigiScrapyard run only compared at the end and found 28 places where the current app was better.

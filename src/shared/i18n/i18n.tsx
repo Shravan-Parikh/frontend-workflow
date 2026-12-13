@@ -35,6 +35,8 @@ type I18nValue = {
   setLocale: (l: Locale) => void;
   t: Translate;
   formatNumber: (n: number) => string;
+  /** BCP 47 tag for Intl (dates, numbers) in the current locale. */
+  intlLocale: string;
 };
 const I18nContext = createContext<I18nValue | null>(null);
 
@@ -58,8 +60,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         ? template.replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? `{${name}}`))
         : template;
     };
-    const nf = new Intl.NumberFormat(locale === 'hi' ? 'hi-IN' : 'en-IN');
-    return { locale, setLocale, t, formatNumber: (n) => nf.format(n) };
+    const intlLocale = locale === 'hi' ? 'hi-IN' : 'en-IN';
+    const nf = new Intl.NumberFormat(intlLocale);
+    return { locale, setLocale, t, formatNumber: (n) => nf.format(n), intlLocale };
   }, [locale, setLocale]);
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

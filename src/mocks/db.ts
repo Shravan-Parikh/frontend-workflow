@@ -31,10 +31,10 @@ function makeItems(count: number, longText = false): Item[] {
   });
 }
 
+/** Mutable: create / delete change it, so a flow's result shows up in the list. many-rows = repeat(items). */
 export const db = {
   items: makeItems(25),
   longItems: makeItems(25, true),
-  manyItems: makeItems(1000),
 };
 
 /** Demo accounts for mock mode only. Real backends replace this whole file. */

@@ -1,70 +1,16 @@
-import { delay, http, HttpResponse } from 'msw';
-import type { Item } from '@/features/items/model/item';
-import { db, DEMO_USERS } from './db';
-import { getScenario } from './scenario';
+import type { RequestHandler } from 'msw';
 
 /**
- * One handler per endpoint, every scenario handled. The same handlers serve dev, demo builds and tests.
- * Paths are relative to config.json's apiBaseUrl ("/api").
+ * PER-AREA HANDLERS: each `src/mocks/areas/<area>.ts` exports `handlers: RequestHandler[]` and they
+ * are collected here with import.meta.glob, so parallel builders add their own file and never edit
+ * this one (routes work the same way: src/app/routes/<area>.tsx). Shared helpers: ./lib.ts.
+ * Data files next to them (`<area>.data.ts`) export no handlers and are skipped.
+ *
+ * One handler per endpoint, every scenario handled. The same handlers serve dev (service worker),
+ * the Node demo server (kit/deploy/demo-server.mjs) and tests.
  */
-const api = (path: string) => `/api${path}`;
+const modules = import.meta.glob<{ handlers?: RequestHandler[] }>('./areas/*.ts', { eager: true });
 
-const authed = (request: Request) => {
-  const header = request.headers.get('authorization') ?? '';
-  return DEMO_USERS.find((u) => header === `Bearer ${u.session.token}`)?.session ?? null;
-};
-
-async function scenarioGate() {
-  const s = getScenario();
-  if (s === 'slow') await delay(3000);
-  else await delay(150);
-  if (s === 'error') return HttpResponse.json({ code: 'server' }, { status: 500 });
-  return null;
-}
-
-export const handlers = [
-  http.post(api('/auth/login'), async ({ request }) => {
-    await delay(200);
-    const body = (await request.json().catch(() => ({}))) as { username?: string; password?: string };
-    const user = DEMO_USERS.find((u) => u.username === body.username && u.password === body.password);
-    if (!user) return HttpResponse.json({ code: 'unauthorized' }, { status: 401 });
-    return HttpResponse.json(user.session);
-  }),
-
-  http.get(api('/items'), async ({ request }) => {
-    const failed = await scenarioGate();
-    if (failed) return failed;
-    if (!authed(request)) return HttpResponse.json({ code: 'unauthorized' }, { status: 401 });
-    const s = getScenario();
-    const source: Item[] =
-      s === 'empty' ? [] : s === 'long-text' ? db.longItems : s === 'many-rows' ? db.manyItems : db.items;
-    const q = (new URL(request.url).searchParams.get('q') ?? '').toLowerCase();
-    const items = q
-      ? source.filter((i) => i.name.toLowerCase().includes(q) || i.code.toLowerCase().includes(q))
-      : source;
-    return HttpResponse.json({ items, total: items.length });
-  }),
-
-  http.post(api('/items'), async ({ request }) => {
-    await delay(200);
-    const s = authed(request);
-    if (!s) return HttpResponse.json({ code: 'unauthorized' }, { status: 401 });
-    if (s.user.role !== 'admin') return HttpResponse.json({ code: 'forbidden' }, { status: 403 });
-    const body = (await request.json()) as Omit<Item, 'id' | 'status'>;
-    if (db.items.some((i) => i.code.toLowerCase() === body.code.toLowerCase())) {
-      return HttpResponse.json({ fieldErrors: { code: 'This code is already used' } }, { status: 422 });
-    }
-    const item: Item = { ...body, id: `item-${Date.now()}`, status: 'active' };
-    db.items.unshift(item);
-    return HttpResponse.json(item, { status: 201 });
-  }),
-
-  http.delete(api('/items/:id'), async ({ request, params }) => {
-    await delay(200);
-    const s = authed(request);
-    if (!s) return HttpResponse.json({ code: 'unauthorized' }, { status: 401 });
-    if (s.user.role !== 'admin') return HttpResponse.json({ code: 'forbidden' }, { status: 403 });
-    db.items = db.items.filter((i) => i.id !== params.id);
-    return new HttpResponse(null, { status: 204 });
-  }),
-];
+export const handlers: RequestHandler[] = Object.keys(modules)
+  .sort()
+  .flatMap((k) => modules[k]?.handlers ?? []);

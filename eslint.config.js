@@ -17,7 +17,19 @@ export default tseslint.config(
       'react-hooks/exhaustive-deps': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
       'no-console': ['error', { allow: ['warn', 'error'] }],
-      'no-restricted-imports': ['error', { patterns: ['../*/../*'] }],
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: ['../*/../*'],
+          paths: [
+            {
+              name: '@tanstack/react-query',
+              importNames: ['useMutation'],
+              message: 'Use useSubmitMutation from @/shared/api/mutation: it ignores a double tap (one request per submit).',
+            },
+          ],
+        },
+      ],
     },
   },
   {

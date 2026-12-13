@@ -12,7 +12,8 @@ export const ItemSchema = z.object({
 });
 export type Item = z.infer<typeof ItemSchema>;
 
-export const ItemListSchema = z.object({ items: z.array(ItemSchema), total: z.number() });
+/** One page of the list (offset paging: ?offset=&limit=). */
+export const ItemListSchema = z.object({ items: z.array(ItemSchema), total: z.number(), offset: z.number() });
 export type ItemList = z.infer<typeof ItemListSchema>;
 
 /**

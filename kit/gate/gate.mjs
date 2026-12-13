@@ -3,17 +3,27 @@
  * The QA gate — one command, all checks, one summary. Nothing goes to the developer or QA until it passes.
  *   npm run qa:gate            full gate (all viewports, themes, languages, scenarios)
  *   npm run qa:gate -- --quick  while building: 2 viewports, first theme and language, no scenarios
- *   npm run qa:gate -- --only /items   one route (passed to the audit)
- * Writes qa-report/SUMMARY.md (read this first) next to each check's own report.
+ *   npm run qa:gate -- --only /items   one route (passed to the audit and flows)
+ *   npm run qa:gate:quick -- --only /items      builder default: that route, plus its coverage
+ *                                               states (?state= / ?open=, each at its frame's viewport)
+ *                                               and every ?msw scenario. Same as adding --states.
+ *   npm run qa:gate:quick -- --only /items --no-states   page checks only (fastest, misses states)
+ *   --workers N   parallel audit workers (default min(4, cpus/2); qa.config "auditWorkers")
+ * Writes qa-report/SUMMARY.md (read this first) next to each check's own report. Only the gate's own
+ * report files are replaced; anything else in qa-report/ (logs, compare/, other builders) is kept.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { OUT_DIR, ROOT, loadConfig, parseArgs, writeOut } from './lib.mjs';
+import { OUT_DIR, ROOT, cleanOwnOutputs, loadConfig, parseArgs, writeOut } from './lib.mjs';
 
 const args = parseArgs();
 const quick = args.has('--quick');
 const cfg = loadConfig();
+const only = args.val('--only');
+// With --only, a builder's quick run also checks that route's coverage states and mock scenarios:
+// run 4's builders ran page checks only and the first full run found 88 errors they never saw.
+const states = args.has('--states') || (!!only && !args.has('--no-states'));
 const auditArgs = [];
 if (quick) {
   const vps = Object.keys(cfg.viewports);
@@ -28,21 +38,27 @@ if (quick) {
     cfg.themes[0],
     '--locales',
     cfg.locales[0],
-    '--no-scenarios',
+    ...(states ? [] : ['--no-scenarios']),
   );
 }
-if (args.val('--only')) auditArgs.push('--only', args.val('--only'));
+if (only) auditArgs.push('--only', only);
+if (states) auditArgs.push('--states');
+if (args.val('--workers')) auditArgs.push('--workers', args.val('--workers'));
 
-fs.rmSync(OUT_DIR, { recursive: true, force: true });
+cleanOwnOutputs(OUT_DIR);
 const steps = [
   ['Typecheck', 'npx', ['tsc', '-b', '--noEmit']],
   ['Lint', 'npx', ['eslint', '.', '--max-warnings', '0']],
   ['Unit tests', 'npx', ['vitest', 'run']],
   ['Parts merge', 'node', ['kit/merge-parts.mjs']],
+  ['Static self-test', 'node', ['kit/gate/static-check.mjs', '--selftest']],
   ['Static check', 'node', ['kit/gate/static-check.mjs']],
-  ['Figma coverage', 'node', ['kit/gate/coverage.mjs', ...(quick || args.val('--only') ? ['--warn'] : [])]],
+  ['Figma coverage', 'node', ['kit/gate/coverage.mjs', ...(quick || only ? ['--warn'] : [])]],
   ['Audit self-test', 'node', ['kit/gate/audit.mjs', '--selftest']],
   ['UI audit', 'node', ['kit/gate/audit.mjs', ...auditArgs]],
+  ['Flows self-test', 'node', ['kit/gate/flows.mjs', '--selftest']],
+  // Flows are written as screens get built: a quick run before the first flow exists still passes.
+  ['Flows', 'node', ['kit/gate/flows.mjs', ...(only ? ['--only', only] : []), ...(quick ? ['--allow-none'] : [])]],
   ...(quick
     ? []
     : [
@@ -69,7 +85,7 @@ const pass = results.every((r) => r.ok);
 const read = (f) =>
   fs.existsSync(path.join(OUT_DIR, f)) ? fs.readFileSync(path.join(OUT_DIR, f), 'utf8') : '';
 const summary = [
-  `# QA gate ${pass ? 'PASSED ✅' : 'FAILED ❌'}${quick ? ' (quick)' : ''} — ${new Date().toISOString()}`,
+  `# QA gate ${pass ? 'PASSED ✅' : 'FAILED ❌'}${quick ? ' (quick)' : ''}${only ? ` · only ${only}${states ? ' + states' : ''}` : ''} — ${new Date().toISOString()}`,
   '',
   '| Step | Result | Time |',
   '|---|---|---|',
@@ -79,6 +95,7 @@ const summary = [
   read('audit.md') && `---\n${read('audit.md')}`,
   read('coverage.md') && `---\n${read('coverage.md')}`,
   read('static.md') && `---\n${read('static.md')}`,
+  read('flows.md') && `---\n${read('flows.md')}`,
   read('pixel.md') && `---\n${read('pixel.md')}`,
 ]
   .filter(Boolean)

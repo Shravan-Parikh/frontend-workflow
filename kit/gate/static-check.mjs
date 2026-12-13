@@ -4,13 +4,17 @@
  * contract before anything runs:
  *   - scroll contract: h-screen, w-screen, 100vh/100vw, min-h-screen
  *   - tokens only: stock Tailwind colours, raw hex/rgb, arbitrary px values, dark: variants
- *   - copy: hard-coded text in JSX, missing/unused/unmatched i18n keys, Figma sample text, emoji
+ *   - copy: hard-coded text in JSX (JsxText nodes from the TypeScript AST, so generics, comparisons
+ *     and comments never count), missing/unused/unmatched i18n keys, Figma sample text, emoji
  *   - hygiene: inline <svg> outside assets, console.log, inline style colours
+ *   - theme: a token name in two Tailwind namespaces that share a utility (--text-x + --color-x)
+ * Rules never fire inside comments. `node kit/gate/static-check.mjs --selftest` proves the rules.
  * A file can opt out of one rule with a comment:  // qa-ignore: <rule> — <reason>
  * Writes qa-report/static.json + static.md. Exit 1 on errors.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { OUT_DIR, ROOT, writeOut } from './lib.mjs';
 
 const SRC = path.join(ROOT, 'src');
@@ -68,6 +72,21 @@ const RULES = [
     why: 'Figma/kit sample text left in the code.',
   },
   {
+    // DigiScrapyard audit (12 Dec): `rows.find(r => r.id === id) ?? rows[0]` sent an Accept for a
+    // different bag after the list refreshed. An action must target the record the user opened.
+    id: 'selection-fallback',
+    severity: 'error',
+    re: /\?\?\s*[\w.?]*(rows|items|list|data|results|entries)\??\.?\[0\]/g,
+    why: 'Never fall back to another record (e.g. the first row) for the selected one: keep the id the user opened and load it by id; if it is gone, say so.',
+  },
+  {
+    // Same audit: a double tap on Dispatch / Approve / Save sent two requests.
+    id: 'raw-use-mutation',
+    severity: 'error',
+    re: /\buseMutation\s*[<(]/g,
+    why: 'Use useSubmitMutation (src/shared/api/mutation.ts): a double tap must send one request.',
+  },
+  {
     id: 'emoji',
     severity: 'warn',
     re: /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu,
@@ -82,58 +101,210 @@ const walk = (dir) =>
     return /\.(tsx?|css)$/.test(d.name) && !/\.test\.tsx?$/.test(d.name) ? [p] : [];
   });
 
-const files = walk(SRC);
-const findings = [];
-const rel = (p) => path.relative(ROOT, p);
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
+const TEXT_ATTRS = new Set(['aria-label', 'placeholder', 'title', 'alt']);
 
-for (const file of files) {
-  const text = fs.readFileSync(file, 'utf8');
+/**
+ * Comment ranges [start, end) of a TS/TSX file, from the parser (not a regex): leading/trailing
+ * comments of every node, plus JSX comments {/* … *\/}. Rules never fire inside a comment.
+ */
+function commentRanges(sf, text) {
+  const ranges = new Map();
+  const addAll = (list) => {
+    for (const r of list ?? []) ranges.set(r.pos, r.end);
+  };
+  const visit = (node) => {
+    addAll(ts.getLeadingCommentRanges(text, node.pos));
+    addAll(ts.getTrailingCommentRanges(text, node.end));
+    if (ts.isJsxExpression(node) && !node.expression) ranges.set(node.pos, node.end);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  addAll(ts.getLeadingCommentRanges(text, sf.endOfFileToken.pos));
+  return [...ranges.entries()];
+}
+
+/**
+ * Hard-coded copy in JSX, from the TypeScript AST: JsxText nodes with letters, and string literals
+ * in aria-label / placeholder / title / alt. Generics (`Promise<Foo>`), comparisons (`a > b && c < d`)
+ * and comments mentioning `<main …>` are not JSX text, so they never match (run 4 / DigiScrapyard
+ * false positives).
+ */
+function hardcodedText(sf, text) {
+  const out = [];
+  const at = (pos) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+  const visit = (node) => {
+    if (ts.isJsxText(node)) {
+      const raw = text.slice(node.pos, node.end);
+      const s = raw.replace(/\s+/g, ' ').trim();
+      const words = s.replace(/&#?\w+;/g, ' ').trim(); // &nbsp; &middot; are not copy
+      if (/\p{L}/u.test(words) && words.length >= 2 && !/^[A-Z_]+$/.test(words))
+        out.push({ line: at(node.pos + Math.max(0, raw.search(/\S/))), match: s.slice(0, 60), attr: false });
+    } else if (ts.isJsxAttribute(node) && TEXT_ATTRS.has(node.name.getText(sf))) {
+      let init = node.initializer;
+      if (init && ts.isJsxExpression(init)) init = init.expression;
+      if (init && (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)) && /[A-Za-z]/.test(init.text))
+        out.push({ line: at(node.getStart(sf)), match: `${node.name.getText(sf)}="${init.text.slice(0, 50)}"`, attr: true });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Colour names the project defines as tokens (--color-<name>), which are not stock colours. */
+export function projectColoursOf(css) {
+  return new Set([...css.matchAll(/--color-([\w-]+)\s*:/g)].map((m) => m[1]));
+}
+
+/** All rule findings for one source file (without file name / why). */
+export function checkSource(fileName, text, { projectColours = new Set() } = {}) {
+  const findings = [];
   const ignored = new Set([...text.matchAll(/qa-ignore:\s*([\w-]+)/g)].map((m) => m[1]));
-  const isTheme = file.endsWith('styles/theme.css');
+  const isCss = fileName.endsWith('.css');
+  const isTheme = fileName.endsWith('styles/theme.css');
+  const sf = isCss
+    ? null
+    : ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const comments = isCss ? [...text.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => [m.index, m.index + m[0].length]) : commentRanges(sf, text);
+  const inComment = (i) => comments.some(([a, b]) => i >= a && i < b);
+  const lines = text.split('\n');
   for (const rule of RULES) {
     if (ignored.has(rule.id)) continue;
     if (isTheme && ['raw-colour', 'viewport-unit'].includes(rule.id)) continue;
-    if (file.endsWith('.css') && !['raw-colour', 'viewport-unit'].includes(rule.id)) continue;
+    if (isCss && !['raw-colour', 'viewport-unit'].includes(rule.id)) continue;
     for (const m of text.matchAll(rule.re)) {
-      const line = text.split('\n')[lineOf(text, m.index) - 1] ?? '';
-      if (/^\s*(\*|\/\/)/.test(line)) continue; // comments explain rules; they are not violations
-      if (rule.id === 'viewport-unit' && /h-dvh/.test(line) && file.endsWith('AppShell.tsx')) continue;
-      findings.push({
-        rule: rule.id,
-        severity: rule.severity,
-        file: rel(file),
-        line: lineOf(text, m.index),
-        match: m[0],
-        why: rule.why,
-      });
+      const lineNo = lineOf(text, m.index);
+      const line = lines[lineNo - 1] ?? '';
+      if (inComment(m.index) || /^\s*(\*|\/\/)/.test(line)) continue; // comments explain rules; they are not violations
+      if (rule.id === 'viewport-unit' && /h-dvh/.test(line) && fileName.endsWith('AppShell.tsx')) continue;
+      if (rule.id === 'stock-colour' && projectColours.has(m[0].replace(/^[a-z]+-/, ''))) continue;
+      if (rule.id === 'raw-use-mutation' && fileName.endsWith('shared/api/mutation.ts')) continue;
+      findings.push({ rule: rule.id, severity: rule.severity, line: lineNo, match: m[0], why: rule.why });
     }
   }
-  // Hard-coded copy in JSX: text between tags that has letters and is not an expression.
-  if (file.endsWith('.tsx') && !ignored.has('hardcoded-text')) {
-    for (const m of text.matchAll(/>\s*(\p{L}[^<>{}]*[\p{L}.!?:])\s*</gu)) {
-      const s = m[1].trim();
-      if (s.length < 2 || /^(&\w+;|[A-Z_]+)$/.test(s)) continue;
+  if (fileName.endsWith('.tsx') && !ignored.has('hardcoded-text'))
+    for (const h of hardcodedText(sf, text))
       findings.push({
         rule: 'hardcoded-text',
         severity: 'error',
-        file: rel(file),
-        line: lineOf(text, m.index),
-        match: s.slice(0, 60),
-        why: 'Put user-facing text in shared/i18n/messages and use t().',
+        line: h.line,
+        match: h.match,
+        why: h.attr ? 'Attribute text must come from t() too.' : 'Put user-facing text in shared/i18n/messages and use t().',
       });
-    }
-    for (const m of text.matchAll(/\b(aria-label|placeholder|title|alt)="([^"]*[A-Za-z][^"]*)"/g)) {
-      findings.push({
-        rule: 'hardcoded-text',
-        severity: 'error',
-        file: rel(file),
-        line: lineOf(text, m.index),
-        match: `${m[1]}="${m[2]}"`,
-        why: 'Attribute text must come from t() too.',
-      });
-    }
+  return findings;
+}
+
+/**
+ * Tailwind theme namespaces that share a utility prefix. A token name defined in two of them is
+ * ambiguous: with --text-page (font size) and --color-page (colour), `text-page` resolved to the
+ * colour and every desktop title lost its size (RM-PM run 4).
+ */
+const NAMESPACES = ['text-shadow', 'inset-shadow', 'drop-shadow', 'font-weight', 'color', 'text', 'font', 'shadow'];
+const SHARED_PREFIX = [
+  ['text', 'color', 'text'],
+  ['shadow', 'color', 'shadow'],
+  ['inset-shadow', 'color', 'inset-shadow'],
+  ['drop-shadow', 'color', 'drop-shadow'],
+  ['text-shadow', 'color', 'text-shadow'],
+  ['font', 'font', 'font-weight'],
+];
+/** [start, end) of every `@theme { … }` block: only declarations there are Tailwind theme tokens. */
+function themeBlocks(css) {
+  const out = [];
+  for (const m of css.matchAll(/@theme\b[^{]*\{/g)) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    for (; i < css.length && depth; i++) depth += css[i] === '{' ? 1 : css[i] === '}' ? -1 : 0;
+    out.push([m.index, i]);
   }
+  return out;
+}
+export function tokenNamespaceClashes(css) {
+  const defined = {}; // namespace → Map(name → line)
+  const blocks = themeBlocks(css);
+  for (const m of css.matchAll(/--([a-z][\w-]*)\s*:/g)) {
+    if (!blocks.some(([a, b]) => m.index > a && m.index < b)) continue; // :root helpers like --text-muted
+
+    const ns = NAMESPACES.find((n) => m[1].startsWith(`${n}-`));
+    if (!ns) continue;
+    const name = m[1].slice(ns.length + 1);
+    if (!name || name.includes('--')) continue; // --text-sm--line-height is a sub-value, not a token
+    (defined[ns] ??= new Map()).has(name) || defined[ns].set(name, lineOf(css, m.index));
+  }
+  const out = [];
+  for (const [prefix, a, b] of SHARED_PREFIX)
+    for (const [name, lineA] of defined[a] ?? [])
+      if (defined[b]?.has(name))
+        out.push({
+          line: Math.max(lineA, defined[b].get(name)),
+          match: `--${a}-${name} and --${b}-${name}`,
+          why: `\`${prefix}-${name}\` is ambiguous (Tailwind can resolve it to either token). Rename one, e.g. --${b}-${name}-size.`,
+        });
+  return out;
+}
+
+function selfTest() {
+  const tsx = (src) => checkSource('src/x.tsx', src).filter((f) => f.rule === 'hardcoded-text').map((f) => f.match);
+  const cases = [
+    ['JSX text is flagged', tsx('export const A = () => <p>Save changes</p>;').length === 1],
+    ['text after an expression is flagged', tsx('export const A = ({ n }: { n: number }) => <p>{n} items</p>;')[0] === 'items'],
+    ['attribute text is flagged', tsx('export const A = () => <input placeholder="Search items" />;').length === 1],
+    ['attribute expression string is flagged', tsx("export const A = () => <img alt={'Logo'} />;").length === 1],
+    ['t() text is clean', tsx("export const A = () => <p>{t('a.b')}</p>;").length === 0],
+    ['generic return type is clean', tsx('type F = () => Promise<Foo>; export const g = async (): Promise<Array<Bar>> => [];').length === 0],
+    ['comparisons are clean', tsx('export const ok = (a: number, b: number, c: number, d: number) => a > b && c < d;').length === 0],
+    ['iso < max is clean', tsx("export const inRange = (iso: string, max: string) => iso < max && iso > 'a';").length === 0],
+    ['JSX comment is clean', tsx('export const A = () => <div>{/* the shell owns <main data-scroll-root> */}</div>;').length === 0],
+    ['doc comment is clean', tsx('/** Pages live inside <main data-scroll-root> and never scroll. */\nexport const A = () => <div />;').length === 0],
+    ['line comment is clean', tsx('// renders <b>Bold text</b> here\nexport const A = () => <div />;').length === 0],
+    ['entities / symbols are clean', tsx('export const A = () => <p>&nbsp;·{1}/{2}×</p>;').length === 0],
+    ['qa-ignore opts out', tsx('// qa-ignore: hardcoded-text — brand name\nexport const A = () => <p>Acme</p>;').length === 0],
+  ];
+  const colours = projectColoursOf('@theme { --color-neutral: #777; --color-surface: #fff; }');
+  const stock = (src) => checkSource('src/x.tsx', src, { projectColours: colours }).filter((f) => f.rule === 'stock-colour').length;
+  cases.push(
+    ['stock colour is flagged', stock('export const c = "bg-blue-500 text-gray-700";') === 2],
+    ['project token named like a stock colour is allowed', stock('export const c = "bg-neutral text-neutral border-neutral";') === 0],
+    ['stock shade of a project token name is still flagged', stock('export const c = "bg-neutral-500";') === 1],
+    ['rule match inside a comment is ignored', stock('/* was bg-blue-500 before */ export const c = "bg-surface";') === 0],
+  );
+  const clash = (css) => tokenNamespaceClashes(css).map((c) => c.match);
+  cases.push(
+    ['--text-page + --color-page clash', clash('@theme { --text-page: 1.5rem; --color-page: #000; }')[0] === '--color-page and --text-page'],
+    ['--shadow-card + --color-card clash', clash('@theme { --shadow-card: 0 1px 2px #0003; --color-card: #fff; }').length === 1],
+    ['--font-x + --font-weight-x clash', clash('@theme { --font-display: Inter; --font-weight-display: 700; }').length === 1],
+    ['distinct names are clean', clash('@theme { --text-title: 2rem; --text-title--line-height: 2.5rem; --color-title: #111; --font-weight-bold: 700; --radius-page: 4px; --color-page2: #fff; }').length === 1],
+    ['sub-values and other namespaces are clean', clash('@theme { --text-sm: 1rem; --text-sm--line-height: 1.2; --radius-sm: 2px; --spacing-sm: 4px; }').length === 0],
+    ['plain vars outside @theme are not tokens', clash(':root { --text-muted: #666; }\n@theme inline { --color-muted: var(--text-muted); }').length === 0],
+  );
+  let ok = true;
+  for (const [name, pass] of cases) {
+    ok &&= pass;
+    console.log(`${pass ? '✓' : '✗ FAILED'} ${name}`);
+  }
+  process.exit(ok ? 0 : 1);
+}
+if (process.argv.includes('--selftest')) selfTest();
+
+const files = walk(SRC);
+const findings = [];
+const rel = (p) => path.relative(ROOT, p);
+
+// Colour names the project defines as tokens (--color-<name> in src/styles/*.css) are not stock colours,
+// e.g. a semantic `neutral` tone (DigiScrapyard run: bg-neutral was flagged and had to be renamed).
+const themeFile = path.join(SRC, 'styles/theme.css');
+const styleCss = files.filter((f) => f.endsWith('.css')).map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+const projectColours = projectColoursOf(styleCss);
+
+for (const file of files) {
+  const text = fs.readFileSync(file, 'utf8');
+  for (const f of checkSource(file, text, { projectColours })) findings.push({ ...f, file: rel(file) });
+}
+if (fs.existsSync(themeFile)) {
+  const css = fs.readFileSync(themeFile, 'utf8');
+  for (const c of tokenNamespaceClashes(css))
+    findings.push({ rule: 'token-namespace-clash', severity: 'error', file: rel(themeFile), ...c });
 }
 
 // i18n: every locale has the same keys; every key used in code exists.

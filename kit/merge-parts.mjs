@@ -4,7 +4,7 @@
  * Builds the shared files from per-area parts, so no two builders edit the same file:
  *   src/shared/i18n/parts/<lang>/*.json → src/shared/i18n/messages/<lang>.json  (deep merge; a key
  *                                          defined twice with different text is an error)
- *   qa/parts/*.json  { routes: [] }      → qa/qa.config.json "routes" (other fields untouched)
+ *   qa/parts/*.json  { routes: [], flows: [] } → qa/qa.config.json "routes" + "flows" (other fields untouched)
  *   design-ref/frames-parts/*.json  []   → design-ref/frames.json
  *   design-ref/coverage-parts/*.json {}  → design-ref/coverage.json
  * Each output is only written when its parts folder exists, so single-builder apps are unaffected.
@@ -66,7 +66,19 @@ if (fs.existsSync(qaParts)) {
   const qaFile = path.join(ROOT, 'qa/qa.config.json');
   const qa = read(qaFile);
   const routes = [];
+  const flows = [];
+  let partsHaveFlows = false;
   const seen = new Set();
+  const flowNames = new Set();
+  for (const f of list(qaParts)) {
+    const part = read(f);
+    if (part.flows) partsHaveFlows = true;
+    for (const fl of part.flows ?? []) {
+      if (flowNames.has(fl.name)) errors.push(`${rel(f)}: flow "${fl.name}" listed twice`);
+      flowNames.add(fl.name);
+      flows.push(fl);
+    }
+  }
   for (const f of list(qaParts))
     for (const r of read(f).routes ?? []) {
       const key = `${r.path}|${r.role ?? ''}`;
@@ -75,8 +87,10 @@ if (fs.existsSync(qaParts)) {
       routes.push(r);
     }
   qa.routes = routes;
+  // Flows written straight into qa.config.json (no part has a "flows" key) are kept.
+  if (partsHaveFlows) qa.flows = flows;
   fs.writeFileSync(qaFile, JSON.stringify(qa, null, 2) + '\n');
-  summary.push(`${routes.length} QA routes`);
+  summary.push(`${routes.length} QA routes · ${(qa.flows ?? []).length} flows`);
 }
 
 // Pixel-diff frame map.

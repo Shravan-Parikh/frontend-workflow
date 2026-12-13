@@ -19,7 +19,16 @@
  *   node kit/gate/audit.mjs --only /items       routes whose path contains "/items"
  *   node kit/gate/audit.mjs --viewports mobile,desktop --themes light --locales en
  *   node kit/gate/audit.mjs --no-scenarios --no-axe --no-open     faster partial runs
+ *   node kit/gate/audit.mjs --only /items --states   that route plus its coverage states (?state= /
+ *                                               ?open= entries in coverage.json) — without --only
+ *                                               coverage states always run
+ *   node kit/gate/audit.mjs --workers 4         parallel workers (default min(4, cpus/2), or
+ *                                               qa.config "auditWorkers"); the report is identical
+ *                                               whatever the worker count (fully sorted)
  *   node kit/gate/audit.mjs --selftest          prove every check still fires
+ * Coverage states run at the viewport closest to their Figma frame's width (a 390px frame → a phone
+ * viewport) and in the theme the frame's section/name says (light/dark), so phone-only states (nav
+ * drawer, mobile search) are verified where they exist.
  * Writes: qa-report/audit.json and qa-report/audit.md. Exit 1 when any error-level finding exists.
  */
 import AxeBuilder from '@axe-core/playwright';
@@ -376,6 +385,44 @@ function inspectPage({ fit, isMobile, scope }) {
       }
     }
   }
+  // DigiScrapyard audit (12 Dec): at 1024×768 list tables pushed Qty/UOM/Status into a sideways
+  // scroll with no hint. A data table must fit its box at every viewport where it is shown (phones get
+  // the dense mobile table / cards). Opt out per table with data-qa-wide="why".
+  for (const table of root.querySelectorAll('table')) {
+    if (!visible(table) || table.closest('[data-qa-wide]')) continue;
+    let box = table.parentElement;
+    while (box && box !== document.body && getComputedStyle(box).overflowX === 'visible') box = box.parentElement;
+    if (box && box !== document.body && box.scrollWidth > box.clientWidth + 2) {
+      out.push({
+        check: 'table-clipped',
+        detail: `Table needs sideways scrolling (${box.scrollWidth}px in ${box.clientWidth}px): show cards at this width or fit the key columns`,
+        where: [describe(table, false)],
+      });
+      break;
+    }
+  }
+  // Same audit: page titles shrank to "M…" at 1024. The page title must be readable.
+  for (const h of root.querySelectorAll('h1')) {
+    if (!visible(h)) continue;
+    if (h.scrollWidth > h.clientWidth + 1 && h.clientWidth < 120)
+      out.push({
+        check: 'title-truncated',
+        detail: `Page title squeezed to ${h.clientWidth}px: "${h.innerText.trim().slice(0, 40)}"`,
+        where: [describe(h, false)],
+      });
+  }
+  // Same audit: split-view Approve/Reject sat 1000px below the screen. Action bars (data-qa="actions")
+  // of a detail / form must be on screen without scrolling the page.
+  for (const bar of document.querySelectorAll('[data-qa=actions]')) {
+    if (!visible(bar) || bar.closest('[role=dialog]')) continue;
+    const r = bar.getBoundingClientRect();
+    if (r.bottom > vh + 1 || r.top < 0)
+      out.push({
+        check: 'actions-offscreen',
+        detail: `Action bar is off screen (top ${Math.round(r.top)}px, screen ${vh}px): the detail pane must scroll on its own and keep its actions visible`,
+        where: [describe(bar)],
+      });
+  }
   // Toasts (RM-PM run 1, QA #9): bottom third of the screen, never over the page bar, one at a time.
   const toasts = [...document.querySelectorAll('[data-qa=toast]')].filter(visible);
   if (toasts.length > 1)
@@ -521,6 +568,9 @@ const SEVERITY = {
   'role-not-denied': 'error',
   'not-found-missing': 'error',
   'open-failed': 'warn',
+  'table-clipped': 'error',
+  'title-truncated': 'error',
+  'actions-offscreen': 'error',
 };
 
 // ---------------------------------------------------------------- runner ---
@@ -561,18 +611,17 @@ async function main() {
   const runScenarios = !args.has('--no-scenarios');
   const runAxe = !args.has('--no-axe');
   const runOpen = !args.has('--no-open');
-  // Big apps: run the routes in N parallel processes (--workers N, or qa.config "auditWorkers").
+  const runStates = !only || args.has('--states');
+  // Parallel workers (--workers N, qa.config "auditWorkers", default min(4, cpus/2)): N processes,
+  // each with its own browser, against one dev server. Work is dealt out job by job (route ×
+  // viewport, route × scenario, …), so even a single --only route spreads over the workers.
   const shard = args.val('--shard');
-  const workers = Number(args.val('--workers') ?? cfg.auditWorkers ?? 1);
-  if (!shard && workers > 1) return runSharded(cfg, workers);
+  const workers = Number(args.val('--workers') ?? cfg.auditWorkers ?? defaultWorkers());
+  const routes = cfg.routes.filter((r) => !only || r.path.includes(only));
+  if (!shard && workers > 1 && routes.length) return runSharded(cfg, workers);
   const [shardIndex, shardCount] = shard ? shard.split('/').map(Number) : [0, 1];
-  const routes = cfg.routes
-    .filter((r) => !only || r.path.includes(only))
-    .filter((_, i) => i % shardCount === shardIndex);
-  if (!routes.length && shard) {
-    fs.writeFileSync(shardFile(shardIndex), JSON.stringify({ findings: [], loads: 0 }));
-    return;
-  }
+  let job = 0;
+  const mine = () => job++ % shardCount === shardIndex;
   if (!routes.length) {
     console.error(`No routes match ${only}`);
     process.exit(2);
@@ -595,6 +644,7 @@ async function main() {
     // 1. Every route × viewport × theme × locale, default data.
     for (const route of routes) {
       for (const viewport of viewports) {
+        if (!mine()) continue;
         const isMobile = !!cfg.viewports[viewport]?.mobile;
         for (const theme of themes) {
           for (const locale of locales) {
@@ -760,11 +810,22 @@ async function main() {
 
     // 2. Mock scenarios: every data state must render the shared state component.
     if (runScenarios) {
-      const scenarioViewports = (cfg.scenarioViewports ?? ['mobile', 'desktop']).filter((v) =>
-        viewports.includes(v),
-      );
+      // A scenario viewport that isn't in this run (quick: --viewports mobile-s,desktop) is replaced
+      // by the run's viewport of the same kind (phone/desktop), so scenarios still cover both.
+      const scenarioViewports = [
+        ...new Set(
+          (cfg.scenarioViewports ?? ['mobile', 'desktop'])
+            .map((v) =>
+              viewports.includes(v)
+                ? v
+                : viewports.find((x) => !!cfg.viewports[x]?.mobile === !!cfg.viewports[v]?.mobile),
+            )
+            .filter(Boolean),
+        ),
+      ];
       for (const route of routes.filter((r) => r.scenarios !== false && r.role)) {
         for (const scenario of cfg.scenarios) {
+          if (!mine()) continue;
           for (const viewport of scenarioViewports) {
             const where = {
               route: route.path,
@@ -782,7 +843,8 @@ async function main() {
               role: route.role,
             });
             const page = await ctx.newPage();
-            watch(page, cfg, local, { expectStatus: scenario === 'error' ? [500, 502, 503] : [] });
+            // ?msw=empty: a single record that doesn't exist answers 404 (shown as "no longer exists").
+            watch(page, cfg, local, { expectStatus: scenario === 'error' ? [500, 502, 503] : scenario === 'empty' ? [404] : [] });
             try {
               await page.goto(urlFor(cfg, route.path, scenario), {
                 waitUntil: 'domcontentloaded',
@@ -878,6 +940,7 @@ async function main() {
     // 3. Roles that must be denied, and the 404 page.
     for (const route of routes.filter((r) => r.deny?.length)) {
       for (const role of route.deny) {
+        if (!mine()) continue;
         const where = {
           route: route.path,
           role,
@@ -981,55 +1044,52 @@ async function main() {
     // 5. Coverage states. A frame covered as "route:/x?state=s" or "?open=d" counts as built only if
     // the page really shows it: an element with data-qa-state="s" (or data-qa="d" for a dialog,
     // menu or drawer). In run 3, 533 such entries were labels nothing checked.
-    if (!only) {
-      const coverageFile = path.join(ROOT, 'design-ref/coverage.json');
-      const coverage = fs.existsSync(coverageFile) ? JSON.parse(fs.readFileSync(coverageFile, 'utf8')) : {};
-      const targets = [
-        ...new Set(
-          Object.values(coverage)
-            .filter((v) => typeof v === 'string' && v.startsWith('route:') && /[?&](state|open)=/.test(v))
-            .map((v) => v.slice(6).trim()),
-        ),
-      ].filter((_, i) => i % shardCount === shardIndex);
-      for (const target of targets) {
+    if (runStates) {
+      for (const t of coverageTargets(cfg, only)) {
+        if (!mine()) continue;
+        const { target, viewport, theme } = t;
         const u = new URL(target, cfg.baseUrl);
         const route = cfg.routes.find((r) => r.path === u.pathname);
         const where = {
           route: target,
           role: route?.role ?? 'guest',
-          viewport: viewports.at(-1),
-          theme: themes[0],
+          viewport,
+          theme,
           locale: locales[0],
           state: 'coverage-state',
         };
         const local = [];
         const ctx = await newContext(browser, cfg, {
-          viewport: viewports.at(-1),
-          theme: themes[0],
+          viewport,
+          theme,
           locale: locales[0],
           role: route?.role ?? null,
         });
         const page = await ctx.newPage();
         u.searchParams.set('msw', u.searchParams.get('msw') ?? 'default');
-        await page.goto(u.toString(), { waitUntil: 'domcontentloaded' });
-        await settle(page);
-        const wanted = [
-          ...u.searchParams.getAll('state').map((s) => `[data-qa-state~="${s}"]`),
-          ...u.searchParams.getAll('open').map((s) => `[data-qa="${s}"]`),
-        ];
-        for (const sel of wanted) {
-          const shown = await page
-            .waitForSelector(sel, { state: 'visible', timeout: 6000 })
-            .then(() => true)
-            .catch(() => false);
-          if (!shown)
-            local.push({
-              check: 'coverage-state-unverified',
-              detail: `${target} is listed in coverage.json, but nothing matching ${sel} is shown: read ?state=/?open= in the page and mark the state`,
-            });
+        try {
+          await page.goto(u.toString(), { waitUntil: 'domcontentloaded', timeout: 45_000 });
+          await settle(page);
+          const wanted = [
+            ...u.searchParams.getAll('state').map((x) => `[data-qa-state~="${x}"]`),
+            ...u.searchParams.getAll('open').map((x) => `[data-qa="${x}"]`),
+          ];
+          for (const sel of wanted) {
+            const shown = await page
+              .waitForSelector(sel, { state: 'visible', timeout: 6000 })
+              .then(() => true)
+              .catch(() => false);
+            if (!shown)
+              local.push({
+                check: 'coverage-state-unverified',
+                detail: `${target} is listed in coverage.json (frame ${t.frames.slice(0, 2).join(', ')}${t.frames.length > 2 ? ' …' : ''}), but nothing matching ${sel} is shown at ${viewport}/${theme}: read ?state=/?open= in the page and mark the state`,
+              });
+          }
+        } catch (err) {
+          local.push({ check: 'load-failed', detail: String(err.message).split('\n')[0].slice(0, 200) });
         }
         add(where, local);
-        tick(`${target} · coverage state`, local);
+        tick(`${target} · coverage state · ${viewport} · ${theme}`, local);
         await ctx.close();
       }
     }
@@ -1046,6 +1106,53 @@ async function main() {
 }
 
 const shardFile = (i) => path.join(OUT_DIR, `audit-shard-${i}.json`);
+const defaultWorkers = () => Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
+
+/**
+ * Coverage-state targets: every "route:/x?state=s" / "?open=d" entry in design-ref/coverage.json,
+ * each at the viewport and theme of the Figma frame(s) it covers. Frame width comes from
+ * design-ref/inventory.json (or the frame's spec); the viewport is the configured one closest in
+ * width. Theme: "light"/"dark" in the frame's section or name, else the first theme.
+ * Returns [{ target, viewport, theme, frames }], sorted, one per (target, viewport, theme).
+ */
+function coverageTargets(cfg, only, { coverage, inventory } = {}) {
+  const read = (f, d) => {
+    const p = path.join(ROOT, f);
+    return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : d;
+  };
+  coverage ??= read('design-ref/coverage.json', {});
+  inventory ??= read('design-ref/inventory.json', { frames: [] }).frames ?? [];
+  const bySlug = new Map(inventory.map((f) => [f.slug, f]));
+  const vps = Object.entries(cfg.viewports);
+  const widest = [...vps].sort((a, b) => b[1].width - a[1].width)[0]?.[0];
+  const viewportFor = (frame) => {
+    let w = frame?.w;
+    if (!w && frame?.spec) w = read(path.join('design-ref', frame.spec), null)?.spec?.w;
+    if (!w) return widest;
+    return [...vps].sort((a, b) => Math.abs(a[1].width - w) - Math.abs(b[1].width - w) || b[1].width - a[1].width)[0][0];
+  };
+  const themeFor = (frame) => {
+    const label = `${frame?.section ?? ''} ${frame?.name ?? ''}`;
+    for (const t of cfg.themes ?? []) if (new RegExp(`\\b${t}\\b`, 'i').test(label)) return t;
+    return cfg.themes?.[0];
+  };
+  const out = new Map();
+  for (const [slug, v] of Object.entries(coverage)) {
+    if (typeof v !== 'string' || !v.startsWith('route:') || !/[?&](state|open)=/.test(v)) continue;
+    const target = v.slice(6).trim();
+    if (only && !new URL(target, cfg.baseUrl).pathname.includes(only)) continue;
+    const frame = bySlug.get(slug);
+    const viewport = viewportFor(frame);
+    const theme = themeFor(frame);
+    const key = `${target}|${viewport}|${theme}`;
+    const t = out.get(key) ?? { target, viewport, theme, frames: [] };
+    t.frames.push(slug);
+    out.set(key, t);
+  }
+  return [...out.values()].sort(
+    (a, b) => a.target.localeCompare(b.target) || a.viewport.localeCompare(b.viewport) || String(a.theme).localeCompare(String(b.theme)),
+  );
+}
 
 /** Runs this script N times with --shard i/N against one dev server, then merges the findings. */
 async function runSharded(cfg, workers) {
@@ -1147,6 +1254,9 @@ async function checkForms(page, scope) {
 
 function report({ findings, loads, started, viewports, themes, locales }) {
   const groups = new Map();
+  // Same findings → same report, whatever the worker count or the order the workers finished in.
+  const order = (f) => [f.severity, f.route, f.check, f.state, f.role, f.viewport, f.theme, f.locale, f.detail].join('§');
+  findings = [...findings].sort((a, b) => order(a).localeCompare(order(b)));
   for (const f of findings) {
     const detailKey = ['small-tap-target', 'text-overflow'].includes(f.check)
       ? ''
@@ -1177,10 +1287,13 @@ function report({ findings, loads, started, viewports, themes, locales }) {
     groups.set(key, g);
   }
   const grouped = [...groups.values()]
-    .map((g) => ({ ...g, seenIn: [...g.seenIn] }))
+    .map((g) => ({ ...g, seenIn: [...g.seenIn].sort() }))
     .sort((a, b) =>
       a.severity === b.severity
-        ? a.route.localeCompare(b.route) || a.check.localeCompare(b.check)
+        ? a.route.localeCompare(b.route) ||
+          a.check.localeCompare(b.check) ||
+          a.state.localeCompare(b.state) ||
+          a.detail.localeCompare(b.detail)
         : a.severity === 'error'
           ? -1
           : 1,
@@ -1254,6 +1367,13 @@ async function selfTest() {
     `<!doctype html><html><body><form data-qa-form="t" onsubmit="event.preventDefault()"><input inputmode="numeric" name="qty"><button type="submit">Save</button></form></body></html>`,
   );
   const forms = new Set((await checkForms(page, null)).map((f) => f.check));
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.setContent(`<!doctype html><html><body style="margin:0;font:14px sans-serif">
+    <div style="display:flex;width:300px"><h1 style="min-width:0;width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin:0">Materials Received</h1></div>
+    <div style="width:400px;overflow-x:auto"><table><tr><td style="white-space:nowrap">Item code</td><td style="white-space:nowrap">A long material name column</td><td style="white-space:nowrap">Qty sent</td><td>UOM</td><td style="white-space:nowrap">Status chip</td></tr></table></div>
+    <div style="height:2000px"></div><div data-qa="actions"><button>Approve</button></div>
+  </body></html>`);
+  const layout = new Set((await page.evaluate(inspectPage, { fit: false, isMobile: true })).map((f) => f.check));
   await browser.close();
   const expected = [
     [found, 'horizontal-scroll'],
@@ -1268,12 +1388,52 @@ async function selfTest() {
     [fitFound, 'page-scroll-on-fit-page'],
     [growth, 'page-keeps-growing'],
     [forms, 'form-accepts-invalid'],
+    [layout, 'table-clipped'],
+    [layout, 'title-truncated'],
+    [layout, 'actions-offscreen'],
   ];
   let ok = true;
   for (const [set, check] of expected) {
     const hit = set.has(check);
     ok &&= hit;
     console.log(`${hit ? '✓' : '✗ MISSED'} ${check}`);
+  }
+  // Coverage states run at their frame's viewport class and theme, not always at the widest/first.
+  const cfg = {
+    baseUrl: 'http://localhost:1',
+    themes: ['light', 'dark'],
+    viewports: {
+      'mobile-s': { width: 360, height: 640, mobile: true },
+      mobile: { width: 390, height: 844, mobile: true },
+      desktop: { width: 1440, height: 900 },
+      wide: { width: 1920, height: 1080 },
+    },
+  };
+  const targets = coverageTargets(cfg, null, {
+    coverage: {
+      'nav-open': 'route:/home?open=nav-drawer',
+      'nav-open-dark': 'route:/home?open=nav-drawer',
+      'filters-desktop': 'route:/items?open=filters',
+      'items-plain': 'route:/items',
+      'no-frame': 'route:/items?state=x',
+    },
+    inventory: [
+      { slug: 'nav-open', section: 'Mobile', name: 'Nav open', w: 390 },
+      { slug: 'nav-open-dark', section: 'Mobile · Dark', name: 'Nav open', w: 390 },
+      { slug: 'filters-desktop', section: 'Desktop', name: 'Filters', w: 1440 },
+    ],
+  });
+  const at = (t) => targets.filter((x) => x.target === t).map((x) => `${x.viewport}/${x.theme}`).join(',');
+  const covChecks = [
+    ['coverage state: phone frame → phone viewport, per theme', at('/home?open=nav-drawer') === 'mobile/dark,mobile/light'],
+    ['coverage state: desktop frame → desktop viewport', at('/items?open=filters') === 'desktop/light'],
+    ['coverage state: no frame size → widest viewport', at('/items?state=x') === 'wide/light'],
+    ['coverage state: plain route entries are not states', !targets.some((x) => x.target === '/items')],
+    ['coverage state: --only filters by path', coverageTargets(cfg, '/home', { coverage: { a: 'route:/home?open=x', b: 'route:/items?open=y' }, inventory: [] }).length === 1],
+  ];
+  for (const [name, pass] of covChecks) {
+    ok &&= pass;
+    console.log(`${pass ? '✓' : '✗ FAILED'} ${name}`);
   }
   process.exit(ok ? 0 : 1);
 }

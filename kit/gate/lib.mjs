@@ -127,3 +127,40 @@ export const writeOut = (name, content) => {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, name), content);
 };
+
+/**
+ * Files and folders the gate scripts write into the report folder. The gate clears only these before
+ * a run: qa-report/ may also hold logs and reports other tools wrote (a running figma-pull.log, the
+ * compare/ crawl, parallel builders' qa-report/<area>/), and wiping the folder deleted them.
+ */
+export const GATE_OUTPUTS = [
+  'SUMMARY.md',
+  'audit.json',
+  'audit.md',
+  /^audit-shard-\d+\.json$/,
+  'coverage.md',
+  'design-diff.md',
+  'flows.md',
+  'pixel.md',
+  'pixel.json',
+  'pixel/',
+  'static.json',
+  'static.md',
+];
+
+/** Removes the gate's own outputs from OUT_DIR (never anything else). Returns what was removed. */
+export function cleanOwnOutputs(dir = OUT_DIR) {
+  if (!fs.existsSync(dir)) return [];
+  const removed = [];
+  for (const name of fs.readdirSync(dir)) {
+    const p = path.join(dir, name);
+    const isDir = fs.statSync(p).isDirectory();
+    const owned = GATE_OUTPUTS.some((o) =>
+      o instanceof RegExp ? !isDir && o.test(name) : o.endsWith('/') ? isDir && o === `${name}/` : !isDir && o === name,
+    );
+    if (!owned) continue;
+    fs.rmSync(p, { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
+}

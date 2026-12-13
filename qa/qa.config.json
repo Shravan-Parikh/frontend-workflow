@@ -2,33 +2,147 @@
   "$comment": "QA gate config. Claude keeps `routes` in step with src/app/router.tsx and the role matrix. See .claude/skills/qa-gate/SKILL.md.",
   "baseUrl": "http://localhost:5199",
   "startCommand": "npm run dev",
-  "storageKeys": { "theme": "fw.theme", "locale": "fw.locale" },
+  "storageKeys": {
+    "theme": "fw.theme",
+    "locale": "fw.locale"
+  },
   "auth": {
     "storage": "sessionStorage",
     "key": "fw.session",
     "sessions": {
-      "admin": { "token": "mock-admin", "user": { "id": "u-admin", "name": "Asha Admin", "role": "admin" } },
-      "user": { "token": "mock-user", "user": { "id": "u-user", "name": "Ravi User", "role": "user" } }
+      "admin": {
+        "token": "mock-admin",
+        "user": {
+          "id": "u-admin",
+          "name": "Asha Admin",
+          "role": "admin"
+        }
+      },
+      "user": {
+        "token": "mock-user",
+        "user": {
+          "id": "u-user",
+          "name": "Ravi User",
+          "role": "user"
+        }
+      }
     }
   },
   "viewports": {
-    "mobile-s": { "width": 360, "height": 640, "mobile": true },
-    "mobile": { "width": 390, "height": 844, "mobile": true },
-    "tablet": { "width": 768, "height": 1024, "mobile": true },
-    "laptop": { "width": 1280, "height": 720, "mobile": false },
-    "desktop": { "width": 1440, "height": 900, "mobile": false },
-    "wide": { "width": 1920, "height": 1080, "mobile": false }
+    "mobile-s": {
+      "width": 360,
+      "height": 640,
+      "mobile": true
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "mobile": true
+    },
+    "tablet": {
+      "width": 768,
+      "height": 1024,
+      "mobile": true
+    },
+    "tablet-landscape": {
+      "width": 1024,
+      "height": 768,
+      "mobile": true
+    },
+    "laptop": {
+      "width": 1280,
+      "height": 720,
+      "mobile": false
+    },
+    "desktop": {
+      "width": 1440,
+      "height": 900,
+      "mobile": false
+    },
+    "wide": {
+      "width": 1920,
+      "height": 1080,
+      "mobile": false
+    }
   },
-  "themes": ["light", "dark"],
-  "locales": ["en", "hi"],
-  "scenarios": ["empty", "error", "slow", "long-text", "many-rows"],
-  "scenarioViewports": ["mobile", "desktop"],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "locales": [
+    "en",
+    "hi"
+  ],
+  "scenarios": [
+    "empty",
+    "error",
+    "slow",
+    "long-text",
+    "many-rows"
+  ],
+  "scenarioViewports": [
+    "mobile",
+    "desktop"
+  ],
   "notFoundPath": "/this-page-does-not-exist",
   "routes": [
-    { "path": "/login", "role": null, "fit": true, "scenarios": false },
-    { "path": "/items", "role": "admin", "deny": [] },
-    { "path": "/items", "role": "user" },
-    { "path": "/__kit", "role": "admin", "scenarios": false }
+    {
+      "path": "/login",
+      "role": null,
+      "fit": true,
+      "scenarios": false
+    },
+    {
+      "path": "/items",
+      "role": "admin",
+      "deny": []
+    },
+    {
+      "path": "/items",
+      "role": "user"
+    },
+    {
+      "path": "/__kit",
+      "role": "admin",
+      "scenarios": false
+    }
   ],
-  "pixel": { "warnAbovePercent": 3, "errorAbovePercent": 12 }
+  "pixel": {
+    "warnAbovePercent": 3,
+    "errorAbovePercent": 12
+  },
+  "flows": [
+    {
+      "name": "create item",
+      "role": "admin",
+      "path": "/items",
+      "steps": [
+        {
+          "click": "[data-qa-open=create-item]"
+        },
+        {
+          "fill": "input[name=name]",
+          "value": "Shrink sleeve"
+        },
+        {
+          "fill": "input[name=code]",
+          "value": "PM-2201"
+        },
+        {
+          "fill": "input[name=quantity]",
+          "value": "40"
+        },
+        {
+          "fill": "input[name=minWeight]",
+          "value": "1"
+        },
+        {
+          "fill": "input[name=maxWeight]",
+          "value": "2"
+        }
+      ],
+      "submit": "[data-qa=submit]",
+      "expect": "[data-qa=toast]"
+    }
+  ]
 }

@@ -1,6 +1,7 @@
 {
   "app": {
-    "skipToContent": "Skip to content"
+    "skipToContent": "Skip to content",
+    "kitGallery": "Component gallery"
   },
   "nav": {
     "menu": "Open menu",
@@ -34,13 +35,23 @@
     "close": "Close",
     "loading": "Loading…",
     "actions": "Actions",
-    "backHome": "Go to home"
+    "backHome": "Go to home",
+    "back": "Back",
+    "closeSearch": "Close search",
+    "clearSearch": "Clear search",
+    "selectPlaceholder": "Select",
+    "noResults": "No results",
+    "apply": "Apply",
+    "done": "Done",
+    "more": "More actions",
+    "loadMore": "Load more",
+    "loadMoreRemaining": "Load more ({count} remaining)"
   },
   "errors": {
     "network": "Can't reach the server. Check your connection and try again.",
     "unauthorized": "Your session has ended. Please sign in again.",
     "forbidden": "You don't have access to this.",
-    "not_found": "We couldn't find what you were looking for.",
+    "not_found": "This record no longer exists.",
     "conflict": "This was changed by someone else. Reload and try again.",
     "validation": "Some details need fixing.",
     "server": "Something went wrong on our side. Please try again.",
@@ -89,6 +100,37 @@
     "errWhole": "Enter a whole number",
     "errMin": "Must be {min} or more",
     "errMinMax": "Min weight must not be more than max weight",
-    "errCodeFormat": "Use letters, numbers and dashes"
+    "errCodeFormat": "Use letters, numbers and dashes",
+    "cardSummary": "{quantity} · {min}–{max} kg"
+  },
+  "date": {
+    "placeholder": "Select date",
+    "rangePlaceholder": "Select dates",
+    "clear": "Clear dates",
+    "prevMonth": "Previous month",
+    "nextMonth": "Next month",
+    "start": "Start date",
+    "end": "End date"
+  },
+  "filters": {
+    "title": "Filters",
+    "applied": "{count} applied",
+    "clear": "Clear all",
+    "all": "All"
+  },
+  "camera": {
+    "scanQr": "Scan QR code",
+    "denied": "Camera access was denied. Allow it in the browser settings, or type the code below.",
+    "unavailable": "No camera available. Type or scan the code below.",
+    "unavailablePhoto": "No camera available. Choose a photo instead.",
+    "manualLabel": "Or enter the code",
+    "manualPlaceholder": "Type or scan a code",
+    "useCode": "Use this code",
+    "takePhoto": "Take photo",
+    "choosePhoto": "Choose photo",
+    "retake": "Retake",
+    "previewAlt": "Captured photo",
+    "liveAlt": "Live camera",
+    "readFailed": "Couldn't read that photo. Try another one."
   }
 }
