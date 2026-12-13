@@ -21,7 +21,7 @@ Fill `kit/templates/AUDIT-BRIEF.md` into `docs/audit/BRIEF.md`. Each auditor dri
 ## 4. Turn bug classes into checks, then fix
 1. For every finding the gate missed, decide the class and add the check first — audit (`kit/gate/audit.mjs`, with a self-test fixture), static rule (`kit/gate/static-check.mjs`), lint, or a **flow** (`kit/gate/flows.mjs`). Record the rule in `docs/DECISIONS.md` (A1…) and in CLAUDE.md if it is general.
 2. Fix shared causes yourself (`src/shared`), then fixers per area in parallel with `kit/templates/FIX-BRIEF.md` → `docs/audit/FIX-BRIEF.md`: every *Bug in rebuild*, every *Existing better* feature, cheap *Parity* improvements, gate errors in their routes.
-3. Write each role's main tasks as flows (`qa/parts/<area>.json` → `flows`), full gate to 0 errors, then re-run the audit on the rows that were behind and update `SUMMARY.md` with the after state.
+3. Write each role's main tasks as flows (`qa/parts/<area>.json` → `flows`), `npm run qa:gate:recheck` to 0 errors, then re-run the audit on the rows that were behind and update `SUMMARY.md` with the after state.
 
 ## 5. Report
 Before/after counts per role, what was brought over from the existing app, new gate checks, anything still behind with the reason. Add what the kit was missing to `docs/KIT-FEEDBACK.md`.

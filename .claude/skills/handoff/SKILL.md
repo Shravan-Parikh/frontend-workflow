@@ -19,7 +19,7 @@ description: Phase 5 of the Figma→React starter kit. Use when the full QA gate
 Ask the developer (if `project.config.json` → `hosting` is empty): review on their localhost, or host on the Prowiz demo VM? For the VM: `kit/deploy/deploy-vm.sh <slug>` (they run it; it needs their SSH key). It prints the URL `https://<slug>.13-205-197-229.sslip.io` and the Caddy block if the site is new. Never handle keys or passwords yourself.
 
 ## 3. Developer review loop
-The developer tries it and writes feedback in chat or `qa/dev-feedback.md`. For each item: fix → add a gate check if it's a class of bug → `npm run qa:gate` → reply with what changed. Keep `PROGRESS.md` updated with the round number.
+The developer tries it and writes feedback in chat or `qa/dev-feedback.md`. For each item: fix → add a gate check if it's a class of bug → `npm run qa:gate:recheck` → reply with what changed. Keep `PROGRESS.md` updated with the round number.
 
 ## 4. Ready for QA
 When the developer approves: tag `git tag review-1` (the design-diff baseline), write the QA note: link/URL, demo users, scope, `docs/HANDOFF.md`, and where bugs go (`qa/bugs/` using `kit/templates/BUG-FORMAT.md`, or their usual tracker with the same fields). Then load `qa-triage` when bugs arrive.

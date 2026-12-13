@@ -25,6 +25,10 @@
  *   node kit/gate/audit.mjs --workers 4         parallel workers (default min(4, cpus/2), or
  *                                               qa.config "auditWorkers"); the report is identical
  *                                               whatever the worker count (fully sorted)
+ *   node kit/gate/audit.mjs --recheck           after a full run: re-audit only routes a change since
+ *                                               the last run can reach, plus routes that had errors;
+ *                                               carry the rest (see recheck.mjs). Falls back to full.
+ *   node kit/gate/audit.mjs --routes /a,/b      exactly these route paths (+ their coverage states)
  *   node kit/gate/audit.mjs --selftest          prove every check still fires
  * Coverage states run at the viewport closest to their Figma frame's width (a 390px frame → a phone
  * viewport) and in the theme the frame's section/name says (light/dark), so phone-only states (nav
@@ -38,7 +42,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { ensureServer, loadConfig, newContext, OUT_DIR, parseArgs, ROOT, urlFor, writeOut } from './lib.mjs';
+import { chooseWorkers, ensureServer, loadConfig, newContext, OUT_DIR, parseArgs, ROOT, urlFor, writeOut } from './lib.mjs';
+import { GLOBAL_STATES, hashFiles, loadBaseline, pathOf, planRecheck, requestToFile, saveBaseline, snapshot } from './recheck.mjs';
 
 const args = parseArgs();
 
@@ -575,7 +580,21 @@ const SEVERITY = {
 
 // ---------------------------------------------------------------- runner ---
 
-function watch(page, cfg, sink, { expectStatus = [] } = {}) {
+/** Files each route's pages loaded from the dev server (route path → Set), for --recheck. */
+const depsByRoute = new Map();
+function track(page, cfg, routePath) {
+  const set = depsByRoute.get(routePath) ?? new Set();
+  depsByRoute.set(routePath, set);
+  page.on('request', (req) => {
+    const u = req.url();
+    if (!u.startsWith(cfg.baseUrl)) return;
+    const f = requestToFile(new URL(u).pathname);
+    if (f) set.add(f);
+  });
+}
+
+function watch(page, cfg, sink, { expectStatus = [], route } = {}) {
+  if (route) track(page, cfg, route);
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
     const text = msg.text();
@@ -605,20 +624,52 @@ async function main() {
   if (args.has('--selftest')) return selfTest();
   const cfg = loadConfig();
   const only = args.val('--only');
+  let routeSet = args.list('--routes') ? new Set(args.list('--routes')) : null;
   const viewports = args.list('--viewports') ?? Object.keys(cfg.viewports);
   const themes = args.list('--themes') ?? cfg.themes;
   const locales = args.list('--locales') ?? cfg.locales;
   const runScenarios = !args.has('--no-scenarios');
   const runAxe = !args.has('--no-axe');
   const runOpen = !args.has('--no-open');
-  const runStates = !only || args.has('--states');
+  // --recheck: only routes a change can reach (or that had errors); the rest is carried.
+  let recheck = null;
+  const matrixFull = !['--viewports', '--themes', '--locales'].some((a) => args.val(a)) && !['--no-scenarios', '--no-axe', '--no-open'].some((a) => args.has(a));
+  if (args.has('--recheck') && !args.val('--shard') && (only || !matrixFull))
+    console.log('▸ --recheck ignored: it only applies to a full-matrix run without --only');
+  else if (args.has('--recheck') && !args.val('--shard')) {
+    const baseline = loadBaseline();
+    const plan = planRecheck(baseline, cfg);
+    if (plan.full) console.log(`▸ Recheck → full audit: ${plan.reason}`);
+    else {
+      recheck = { baseline, plan };
+      routeSet = plan.routes;
+      console.log(`▸ Recheck: ${plan.routes.size} of ${new Set(cfg.routes.map((r) => r.path)).size} route paths re-audited, the rest carried from the ${baseline.kind} run of ${baseline.ranAt}`);
+      for (const [p, why] of plan.reasons) console.log(`  ${p} — ${why.slice(0, 3).join('; ')}${why.length > 3 ? ' …' : ''}`);
+    }
+  }
+  const subset = !!only || !!routeSet;
+  const runStates = !only || args.has('--states') || !!routeSet;
   // Parallel workers (--workers N, qa.config "auditWorkers", default min(4, cpus/2)): N processes,
   // each with its own browser, against one dev server. Work is dealt out job by job (route ×
   // viewport, route × scenario, …), so even a single --only route spreads over the workers.
   const shard = args.val('--shard');
-  const workers = Number(args.val('--workers') ?? cfg.auditWorkers ?? defaultWorkers());
-  const routes = cfg.routes.filter((r) => !only || r.path.includes(only));
-  if (!shard && workers > 1 && routes.length) return runSharded(cfg, workers);
+  const routes = cfg.routes.filter((r) => (routeSet ? routeSet.has(r.path) : !only || r.path.includes(only)));
+  const full =
+    !subset &&
+    viewports.length === Object.keys(cfg.viewports).length &&
+    themes.length === cfg.themes.length &&
+    locales.length === cfg.locales.length &&
+    runScenarios && runAxe && runOpen;
+  const finish = { recheck, full };
+  if (recheck && !routes.length) {
+    console.log('▸ Recheck: nothing changed that any route loads, and no route had errors: every finding carried.');
+    return report({ findings: [], loads: 0, started: Date.now(), viewports, themes, locales, finish });
+  }
+  if (!shard) {
+    const { workers, why } = chooseWorkers(cfg, args.val('--workers'));
+    console.log(`▸ Audit workers: ${workers} (${why})`);
+    if (workers > 1 && routes.length) return runSharded(cfg, workers, { routeSet, finish });
+  }
   const [shardIndex, shardCount] = shard ? shard.split('/').map(Number) : [0, 1];
   let job = 0;
   const mine = () => job++ % shardCount === shardIndex;
@@ -659,7 +710,7 @@ async function main() {
             const local = [];
             const ctx = await newContext(browser, cfg, { viewport, theme, locale, role: route.role });
             const page = await ctx.newPage();
-            watch(page, cfg, local, { expectStatus: route.expectStatus ?? [] });
+            watch(page, cfg, local, { expectStatus: route.expectStatus ?? [], route: route.path });
             try {
               await page.goto(urlFor(cfg, route.path, 'default'), {
                 waitUntil: 'domcontentloaded',
@@ -844,7 +895,7 @@ async function main() {
             });
             const page = await ctx.newPage();
             // ?msw=empty: a single record that doesn't exist answers 404 (shown as "no longer exists").
-            watch(page, cfg, local, { expectStatus: scenario === 'error' ? [500, 502, 503] : scenario === 'empty' ? [404] : [] });
+            watch(page, cfg, local, { expectStatus: scenario === 'error' ? [500, 502, 503] : scenario === 'empty' ? [404] : [], route: route.path });
             try {
               await page.goto(urlFor(cfg, route.path, scenario), {
                 waitUntil: 'domcontentloaded',
@@ -971,7 +1022,7 @@ async function main() {
         await ctx.close();
       }
     }
-    if (cfg.notFoundPath && !only && shardIndex === 0) {
+    if (cfg.notFoundPath && !subset && shardIndex === 0) {
       const role = Object.keys(cfg.auth?.sessions ?? {})[0] ?? null;
       const where = {
         route: cfg.notFoundPath,
@@ -1002,7 +1053,7 @@ async function main() {
     }
     // 4. Boot with service workers blocked (embedded browsers, some policies): the mock worker
     // can't start. The page must still say something; run 3 booted to a black screen here.
-    if (!only && shardIndex === 0) {
+    if (!subset && shardIndex === 0) {
       const where = {
         route: '/',
         role: 'guest',
@@ -1045,7 +1096,7 @@ async function main() {
     // the page really shows it: an element with data-qa-state="s" (or data-qa="d" for a dialog,
     // menu or drawer). In run 3, 533 such entries were labels nothing checked.
     if (runStates) {
-      for (const t of coverageTargets(cfg, only)) {
+      for (const t of coverageTargets(cfg, routeSet ?? only)) {
         if (!mine()) continue;
         const { target, viewport, theme } = t;
         const u = new URL(target, cfg.baseUrl);
@@ -1066,6 +1117,7 @@ async function main() {
           role: route?.role ?? null,
         });
         const page = await ctx.newPage();
+        if (route) track(page, cfg, route.path);
         u.searchParams.set('msw', u.searchParams.get('msw') ?? 'default');
         try {
           await page.goto(u.toString(), { waitUntil: 'domcontentloaded', timeout: 45_000 });
@@ -1099,14 +1151,14 @@ async function main() {
   }
 
   if (shard) {
-    fs.writeFileSync(shardFile(shardIndex), JSON.stringify({ findings, loads }));
+    fs.writeFileSync(shardFile(shardIndex), JSON.stringify({ findings, loads, deps: depsOut() }));
     return;
   }
-  report({ findings, loads, started, viewports, themes, locales });
+  report({ findings, loads, started, viewports, themes, locales, finish });
 }
 
 const shardFile = (i) => path.join(OUT_DIR, `audit-shard-${i}.json`);
-const defaultWorkers = () => Math.max(1, Math.min(4, Math.floor(os.cpus().length / 2)));
+const depsOut = () => Object.fromEntries([...depsByRoute].map(([p, set]) => [p, [...set].sort()]));
 
 /**
  * Coverage-state targets: every "route:/x?state=s" / "?open=d" entry in design-ref/coverage.json,
@@ -1140,7 +1192,8 @@ function coverageTargets(cfg, only, { coverage, inventory } = {}) {
   for (const [slug, v] of Object.entries(coverage)) {
     if (typeof v !== 'string' || !v.startsWith('route:') || !/[?&](state|open)=/.test(v)) continue;
     const target = v.slice(6).trim();
-    if (only && !new URL(target, cfg.baseUrl).pathname.includes(only)) continue;
+    const p = new URL(target, cfg.baseUrl).pathname;
+    if (only instanceof Set ? !only.has(p) : only && !p.includes(only)) continue;
     const frame = bySlug.get(slug);
     const viewport = viewportFor(frame);
     const theme = themeFor(frame);
@@ -1154,27 +1207,35 @@ function coverageTargets(cfg, only, { coverage, inventory } = {}) {
   );
 }
 
-/** Runs this script N times with --shard i/N against one dev server, then merges the findings. */
-async function runSharded(cfg, workers) {
+/**
+ * Runs this script N times with --shard i/N against one dev server, then merges the findings.
+ * A shard that dies (out of memory, killed) is run once more on its own before it counts as
+ * crashed: RM-PM run 5 lost a whole 2-hour gate run to one worker killed under memory pressure.
+ */
+async function runSharded(cfg, workers, { routeSet, finish }) {
   const n = Math.max(1, Math.min(workers, os.cpus().length));
   const stop = await ensureServer(cfg);
   const started = Date.now();
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const self = fileURLToPath(import.meta.url);
-  const pass = process.argv.slice(2).filter((a, i, all) => a !== '--workers' && all[i - 1] !== '--workers');
+  const pass = process.argv
+    .slice(2)
+    .filter((a, i, all) => !['--workers', '--routes', '--recheck'].includes(a) && !['--workers', '--routes'].includes(all[i - 1]));
+  if (routeSet) pass.push('--routes', [...routeSet].join(','));
+  const runShard = (i) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [self, ...pass, '--shard', `${i}/${n}`], {
+        stdio: ['ignore', 'inherit', 'inherit'],
+      });
+      child.on('exit', resolve);
+    });
   try {
-    await Promise.all(
-      Array.from(
-        { length: n },
-        (_, i) =>
-          new Promise((resolve) => {
-            const child = spawn(process.execPath, [self, ...pass, '--shard', `${i}/${n}`], {
-              stdio: ['ignore', 'inherit', 'inherit'],
-            });
-            child.on('exit', resolve);
-          }),
-      ),
-    );
+    await Promise.all(Array.from({ length: n }, (_, i) => runShard(i)));
+    for (let i = 0; i < n; i++) {
+      if (fs.existsSync(shardFile(i))) continue;
+      console.log(`▸ Audit shard ${i}/${n} died without results — running it again on its own`);
+      await runShard(i);
+    }
   } finally {
     stop();
   }
@@ -1191,19 +1252,24 @@ async function runSharded(cfg, workers) {
         state: 'default',
         severity: 'error',
         check: 'load-failed',
-        detail: `Audit shard ${i}/${n} crashed (no results)`,
+        detail: `Audit shard ${i}/${n} crashed twice (no results)`,
       });
       continue;
     }
     const part = JSON.parse(fs.readFileSync(shardFile(i), 'utf8'));
     findings.push(...part.findings);
     loads += part.loads;
+    for (const [p, files] of Object.entries(part.deps ?? {})) {
+      const set = depsByRoute.get(p) ?? new Set();
+      for (const f of files) set.add(f);
+      depsByRoute.set(p, set);
+    }
     fs.rmSync(shardFile(i));
   }
   const viewports = args.list('--viewports') ?? Object.keys(cfg.viewports);
   const themes = args.list('--themes') ?? cfg.themes;
   const locales = args.list('--locales') ?? cfg.locales;
-  report({ findings, loads, started, viewports, themes, locales });
+  report({ findings, loads, started, viewports, themes, locales, finish });
 }
 
 /** Forms ([data-qa-form]) must refuse an empty submit and letters in number fields. */
@@ -1252,7 +1318,20 @@ async function checkForms(page, scope) {
   return out;
 }
 
-function report({ findings, loads, started, viewports, themes, locales }) {
+function report({ findings, loads, started, viewports, themes, locales, finish = {} }) {
+  // Recheck: carry the baseline's findings for every route not re-audited (and the global states).
+  let carriedRoutes = 0;
+  let deps = depsOut();
+  if (finish.recheck) {
+    const { baseline, plan } = finish.recheck;
+    const rerun = plan.routes;
+    const carried = baseline.findings.filter((f) => GLOBAL_STATES.has(f.state) || !rerun.has(pathOf(f.route)));
+    findings = [...carried, ...findings];
+    deps = { ...baseline.deps, ...deps };
+    carriedRoutes = Object.keys(baseline.snapshot.routes).filter((p) => !rerun.has(p)).length;
+  }
+  if (finish.full || finish.recheck)
+    saveBaseline({ findings, deps, kind: finish.recheck ? 'recheck' : 'full', carried: carriedRoutes });
   const groups = new Map();
   // Same findings → same report, whatever the worker count or the order the workers finished in.
   const order = (f) => [f.severity, f.route, f.check, f.state, f.role, f.viewport, f.theme, f.locale, f.detail].join('§');
@@ -1310,6 +1389,9 @@ function report({ findings, loads, started, viewports, themes, locales }) {
     locales,
     errors: errors.length,
     warnings: warns.length,
+    ...(finish.recheck
+      ? { recheck: { reaudited: [...finish.recheck.plan.routes].sort(), carriedRoutes, baselineRanAt: finish.recheck.baseline.ranAt } }
+      : {}),
     findings: grouped,
   };
   writeOut('audit.json', JSON.stringify(result, null, 2));
@@ -1321,6 +1403,14 @@ function report({ findings, loads, started, viewports, themes, locales }) {
     '',
     `${loads} page checks (${viewports.join('/')} × ${themes.join('/')} × ${locales.join('/')}) in ${seconds}s — **${errors.length} errors, ${warns.length} warnings**`,
     '',
+    ...(finish.recheck
+      ? [
+          `**Recheck:** ${finish.recheck.plan.routes.size} route(s) re-audited (changed files they load, errors last time, new/changed entries); findings for the other ${carriedRoutes} carried from the ${finish.recheck.baseline.kind} run of ${finish.recheck.baseline.ranAt}.`,
+          '',
+          ...[...finish.recheck.plan.reasons].sort().map(([p, why]) => `- \`${p}\` — ${why.slice(0, 4).join('; ')}${why.length > 4 ? ' …' : ''}`),
+          '',
+        ]
+      : []),
     '## Errors',
     errors.length ? errors.map(line).join('\n') : 'None.',
     '',
@@ -1333,6 +1423,32 @@ function report({ findings, loads, started, viewports, themes, locales }) {
     `\n${errors.length} errors, ${warns.length} warnings → ${path.relative(process.cwd(), path.join(OUT_DIR, 'audit.md'))}`,
   );
   process.exit(errors.length ? 1 : 0);
+}
+
+/** --recheck planning: what forces a full audit, what re-runs one route, what is carried. */
+function recheckSelfTests() {
+  const cfg = loadConfig();
+  const files = hashFiles();
+  const snap = snapshot();
+  const paths = cfg.routes.map((r) => r.path);
+  const [a, b] = paths;
+  const base = (over = {}) => ({ files: { ...files }, snapshot: snap, deps: { [a]: ['src/x.ts'], [b]: ['src/y.ts'] }, findings: [], ...over });
+  const plan = (bl) => planRecheck(bl, cfg);
+  const p0 = plan(base());
+  const p1 = plan(base({ files: { ...files, 'src/x.ts': 'old' } }));
+  const p2 = plan(base({ findings: [{ severity: 'error', route: `${b}?state=s`, state: 'coverage-state', check: 'c' }] }));
+  const p3 = plan(base({ files: { ...files, 'vite.config.ts': 'old' } }));
+  const p4 = plan(base({ findings: [{ severity: 'error', route: '/', state: 'boot:sw-blocked', check: 'boot-blank' }] }));
+  const p5 = plan(base({ files: { ...files, 'src/unused.ts': 'old' } }));
+  return [
+    ['recheck: nothing changed → nothing re-audited', !p0.full && p0.routes.size === 0],
+    ['recheck: changed file → only the routes that loaded it', !p1.full && [...p1.routes].join() === a],
+    ['recheck: route with an error last time runs again', !p2.full && p2.routes.has(b)],
+    ['recheck: build config changed → full audit', p3.full === true],
+    ['recheck: error in a global state → full audit', p4.full === true],
+    ['recheck: changed file no page loads → carried', !p5.full && p5.routes.size === 0],
+    ['recheck: no baseline → full audit', plan(null).full === true],
+  ];
 }
 
 /** `--selftest`: plant one of each bug in a fixture page and make sure every check fires. */
@@ -1429,6 +1545,7 @@ async function selfTest() {
     ['coverage state: desktop frame → desktop viewport', at('/items?open=filters') === 'desktop/light'],
     ['coverage state: no frame size → widest viewport', at('/items?state=x') === 'wide/light'],
     ['coverage state: plain route entries are not states', !targets.some((x) => x.target === '/items')],
+    ...recheckSelfTests(),
     ['coverage state: --only filters by path', coverageTargets(cfg, '/home', { coverage: { a: 'route:/home?open=x', b: 'route:/items?open=y' }, inventory: [] }).length === 1],
   ];
   for (const [name, pass] of covChecks) {

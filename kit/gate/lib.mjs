@@ -1,8 +1,9 @@
 /**
  * Shared helpers for the QA gate scripts: config, local-only guard, dev server, page contexts.
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -163,4 +164,50 @@ export function cleanOwnOutputs(dir = OUT_DIR) {
     removed.push(name);
   }
   return removed;
+}
+
+/**
+ * Memory the audit can still use, in MB. os.freemem() on macOS counts only free pages (a busy Mac
+ * shows ~100 MB "free" with GBs reclaimable), so read vm_stat there: free + inactive + speculative
+ * + purgeable pages. Linux/Windows: os.freemem() (MemAvailable on Linux).
+ */
+export function availableMemoryMB() {
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('vm_stat', { encoding: 'utf8' });
+      const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1] ?? 16384);
+      const pages = (label) => Number(new RegExp(`${label}:\\s+(\\d+)`).exec(out)?.[1] ?? 0);
+      const free = pages('Pages free') + pages('Pages inactive') + pages('Pages speculative') + pages('Pages purgeable');
+      return Math.round((free * pageSize) / 1048576);
+    } catch {
+      /* fall through */
+    }
+  }
+  return Math.round(os.freemem() / 1048576);
+}
+
+/** One audit worker (node + headless Chromium + its pages) peaks around this much memory. */
+export const MB_PER_AUDIT_WORKER = 900;
+/** Left for the dev server, the editor and everything else on the machine. */
+export const MB_RESERVED = 1500;
+
+/**
+ * How many parallel audit workers to use. --workers N always wins. Otherwise the count is what
+ * free memory allows (one per MB_PER_AUDIT_WORKER after MB_RESERVED), capped by qa.config
+ * "auditWorkers" (a number = the most to use; "auto" or unset = up to min(4, cpus/2)).
+ * RM-PM run 5: a fixed 4 on a 16 GB Mac shared with other runs swapped and killed a gate run, then
+ * a fixed 2 left every later run at ~2 h when memory was free again.
+ */
+export function chooseWorkers(cfg, explicit) {
+  const cpus = os.cpus().length;
+  if (explicit) return { workers: Math.max(1, Math.min(Number(explicit), cpus)), why: '--workers' };
+  const cap =
+    typeof cfg.auditWorkers === 'number' ? cfg.auditWorkers : Math.max(1, Math.min(4, Math.floor(cpus / 2)));
+  const mb = availableMemoryMB();
+  const byMemory = Math.max(1, Math.floor((mb - MB_RESERVED) / MB_PER_AUDIT_WORKER));
+  const workers = Math.max(1, Math.min(cap, byMemory, cpus));
+  return {
+    workers,
+    why: `${(mb / 1024).toFixed(1)} GB memory available → ${byMemory} by memory, cap ${cap}${typeof cfg.auditWorkers === 'number' ? ' (qa.config auditWorkers)' : ''}, ${cpus} CPUs`,
+  };
 }

@@ -8,7 +8,11 @@
  *                                               states (?state= / ?open=, each at its frame's viewport)
  *                                               and every ?msw scenario. Same as adding --states.
  *   npm run qa:gate:quick -- --only /items --no-states   page checks only (fastest, misses states)
- *   --workers N   parallel audit workers (default min(4, cpus/2); qa.config "auditWorkers")
+ *   npm run qa:gate -- --recheck   after a full run: the UI audit re-runs only routes that load a
+ *                 changed file, had errors, or are new; the rest is carried (kit/gate/recheck.mjs).
+ *                 Every other step still runs in full. Use it for every gate run after the first.
+ *   --workers N   parallel audit workers (default: what free memory allows, capped by qa.config
+ *                 "auditWorkers" or min(4, cpus/2))
  * Writes qa-report/SUMMARY.md (read this first) next to each check's own report. Only the gate's own
  * report files are replaced; anything else in qa-report/ (logs, compare/, other builders) is kept.
  */
@@ -24,6 +28,7 @@ const only = args.val('--only');
 // With --only, a builder's quick run also checks that route's coverage states and mock scenarios:
 // run 4's builders ran page checks only and the first full run found 88 errors they never saw.
 const states = args.has('--states') || (!!only && !args.has('--no-states'));
+const recheck = args.has('--recheck') && !quick && !only;
 const auditArgs = [];
 if (quick) {
   const vps = Object.keys(cfg.viewports);
@@ -44,8 +49,9 @@ if (quick) {
 if (only) auditArgs.push('--only', only);
 if (states) auditArgs.push('--states');
 if (args.val('--workers')) auditArgs.push('--workers', args.val('--workers'));
+if (recheck) auditArgs.push('--recheck');
 
-cleanOwnOutputs(OUT_DIR);
+cleanOwnOutputs(OUT_DIR); // qa-report/baseline/ (the recheck baseline) is not a gate output: kept
 const steps = [
   ['Typecheck', 'npx', ['tsc', '-b', '--noEmit']],
   ['Lint', 'npx', ['eslint', '.', '--max-warnings', '0']],
@@ -85,7 +91,7 @@ const pass = results.every((r) => r.ok);
 const read = (f) =>
   fs.existsSync(path.join(OUT_DIR, f)) ? fs.readFileSync(path.join(OUT_DIR, f), 'utf8') : '';
 const summary = [
-  `# QA gate ${pass ? 'PASSED ✅' : 'FAILED ❌'}${quick ? ' (quick)' : ''}${only ? ` · only ${only}${states ? ' + states' : ''}` : ''} — ${new Date().toISOString()}`,
+  `# QA gate ${pass ? 'PASSED ✅' : 'FAILED ❌'}${quick ? ' (quick)' : ''}${recheck ? ' (recheck)' : ''}${only ? ` · only ${only}${states ? ' + states' : ''}` : ''} — ${new Date().toISOString()}`,
   '',
   '| Step | Result | Time |',
   '|---|---|---|',

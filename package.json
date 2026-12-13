@@ -23,6 +23,7 @@
     "qa:design-diff": "node kit/gate/design-diff.mjs",
     "qa:selftest": "node kit/gate/audit.mjs --selftest && node kit/gate/flows.mjs --selftest && node kit/gate/static-check.mjs --selftest && node kit/figma/figma-pull.mjs --selftest && node kit/figma/coverage-copies.mjs --selftest",
     "qa:gate": "node kit/gate/gate.mjs",
+    "qa:gate:recheck": "node kit/gate/gate.mjs --recheck",
     "qa:gate:quick": "node kit/gate/gate.mjs --quick",
     "figma:pull": "node kit/figma/figma-pull.mjs",
     "figma:index": "node kit/figma/figma-pull.mjs --index-only",
