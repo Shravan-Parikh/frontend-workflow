@@ -34,11 +34,18 @@ export function useCameraStream(enabled: boolean) {
         }
         streamRef.current = stream;
         const video = videoRef.current;
-        if (video) {
-          video.srcObject = stream;
-          void video.play().catch(() => undefined);
+        if (!video) {
+          setStatus('live');
+          return;
         }
-        setStatus('live');
+        // 'live' only once a frame exists: a shutter tap before that captured nothing (audit W9).
+        const ready = () => {
+          if (!cancelled && video.videoWidth) setStatus('live');
+        };
+        video.addEventListener('loadeddata', ready, { once: true });
+        video.srcObject = stream;
+        void video.play().catch(() => undefined);
+        if (video.readyState >= 2) ready();
       })
       .catch((err: unknown) => {
         if (cancelled) return;

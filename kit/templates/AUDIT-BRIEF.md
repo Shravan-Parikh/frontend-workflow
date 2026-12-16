@@ -2,7 +2,7 @@
 
 > Copy to `docs/audit/BRIEF.md` and fill in the <…> parts. One auditor (subagent) per role, in parallel. Written after the DigiScrapyard run, where this audit found 38 rebuild bugs (5 release blockers) that the full gate had passed or never looked at.
 
-Goal: find out, screen by screen and flow by flow, whether the rebuild (ours) is **at least as good as** the current app (<existing app name>) that users have today, and where it is worse. Audit only: **do not edit app code** (src/, kit/, qa/, design-ref/). You write only your report and your own scratch files.
+Goal: find out, screen by screen and flow by flow, whether the rebuild (ours) is **at least as good as** the current app (<existing app name>) that users have today, and where it is worse. Audit only: **do not edit app code** (src/, kit/, qa/, design-ref/). You write only your report and your own scratch files, in `qa-report/audit/<role>/scripts/` — never the project root or another auditor's folder.
 
 ## The two apps (both local, both run on in-browser / in-Node mocks, no backend)
 | | URL | Log in |

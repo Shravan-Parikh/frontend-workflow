@@ -21,7 +21,11 @@ description: Phase 4 of the Figma→React starter kit, and any time before sayin
 - **audit, since the DigiScrapyard side-by-side audit**: tables needing sideways scroll (`table-clipped`, opt out per table with `data-qa-wide="why"`), squeezed page titles (`title-truncated`), action bars (`[data-qa=actions]`) off screen (`actions-offscreen`); viewport `tablet-landscape` 1024×768.
 - **flows** (`kit/gate/flows.mjs`, `flows` in `qa/parts/*.json`): each role's main tasks run end to end on phone + desktop; the submit is double-tapped and must send exactly one mutating request (`double-submit`, `submit-not-sent`), a result must appear (`submit-no-result`), steps with `reload` must keep the draft (`draft-lost`). Report: `qa-report/flows.md`.
 - **static, since the same audit**: `selection-fallback` (`?? rows[0]`), `raw-use-mutation`; stock-colour ignores colour names the project defines as tokens.
-- **pixel**: each frame in `design-ref/frames.json` vs its Figma PNG (warn > 3%, error > 12%, or a page-height mismatch).
+- **audit, since the run-5 audits**: IDs/numbers broken across lines (`token-wrapped`), status chips cut off (`chip-truncated`), inputs squeezed below 56 px or with a clipped value (`input-squeezed`), the page's font named but never loaded (`font-not-loaded`), and each `?open=` state's overlay type vs its Figma frame — sheet / centred dialog / drawer / full screen (`overlay-type`).
+- **flows, since the run-5 audits**: `blocked` steps (a required field empty → submit must send nothing: `required-not-enforced`), results that vanish after a refetch (`result-vanished`); `flowIgnoreRequests` in qa.config for heartbeats.
+- **coverage**: a `same-as:` between frames with different names needs `— <why>`; `descoped` accepts the decision id anywhere in the value.
+- **pixel**: each frame in `design-ref/frames.json` vs its Figma PNG, and again in the other theme vs its `same-as:` twin (warn > 1%, error > 2.5%, or a page-height mismatch).
+- **spec** (`kit/gate/spec-check.mjs`, full gate): every Figma text on each mapped frame found on the page must match its font size, weight, line height and colour (error); off by > 8 px or Figma copy missing from the page are warnings. Report: `qa-report/spec.md`.
 
 The checks themselves are tested: `npm run qa:selftest` and `node kit/gate/flows.mjs --selftest` must pass.
 

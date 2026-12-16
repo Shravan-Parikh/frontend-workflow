@@ -406,6 +406,69 @@ function inspectPage({ fit, isMobile, scope }) {
       break;
     }
   }
+  // RM-PM run 5 audit: Req IDs broke as "REQ-2026-" / "01420" in 3-column card grids. IDs, quantities,
+  // amounts and dates must never wrap mid-token (nowrap + tabular figures, or truncate with a title).
+  {
+    const TOKEN = /[A-Z]{2,}[-/][A-Z0-9][A-Z0-9/-]*\d|\d[\d,.:/-]*\d(?:\s?(?:AM|PM|kg|KG|EA|L))?/g;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n = 0;
+    for (let node = walker.nextNode(); node && n < 4000; node = walker.nextNode()) {
+      const text = node.nodeValue;
+      if (!text || text.length < 5 || !visible(node.parentElement)) continue;
+      TOKEN.lastIndex = 0;
+      let wrapped = null;
+      for (let m = TOKEN.exec(text); m && !wrapped; m = TOKEN.exec(text)) {
+        if (m[0].length < 5) continue;
+        n++;
+        const range = document.createRange();
+        range.setStart(node, m.index);
+        range.setEnd(node, m.index + m[0].length);
+        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+        if (tops.size > 1) wrapped = m[0];
+      }
+      if (wrapped) {
+        out.push({
+          check: 'token-wrapped',
+          detail: `"${wrapped}" breaks across lines: give IDs, quantities and dates whitespace-nowrap (and tabular-nums), or truncate with a title`,
+          where: [describe(node.parentElement, false)],
+        });
+        break;
+      }
+    }
+  }
+  // DigiScrapyard run 2: a quantity input squeezed to 34px beside its unit, so "KG" overflowed and the
+  // number could not be read. Text inputs need room for their content (min 56px, value not clipped).
+  for (const input of root.querySelectorAll('input, textarea, select')) {
+    if (['checkbox', 'radio', 'hidden', 'range', 'file', 'color'].includes(input.type) || !visible(input)) continue;
+    const w = input.getBoundingClientRect().width;
+    // A long value in a normal-width text field just scrolls; a clipped number or a narrow field is
+    // the bug (the value can't be read where it's typed).
+    const numeric = input.type === 'number' || /numeric|decimal/.test(input.inputMode ?? '');
+    const clipped =
+      input.value && input.tagName !== 'SELECT' && (numeric || w < 120) && input.scrollWidth > input.clientWidth + 2;
+    if (w < 56 || clipped) {
+      out.push({
+        check: 'input-squeezed',
+        detail: `${input.tagName.toLowerCase()} is ${Math.round(w)}px wide${clipped ? ` and its value "${String(input.value).slice(0, 20)}" is cut off` : ''}: give the field min-w-0 flex-1 (and the unit a fixed width), or wrap the row`,
+        where: [describe(input, false)],
+      });
+      break;
+    }
+  }
+  // RM-PM run 5: theme.css named Inter but no font was ever loaded, so every screen used the system
+  // font (different widths, wraps, heights) while computed styles still said "Inter".
+  if (!scope) {
+    const family = getComputedStyle(document.body).fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '');
+    const generic = /^(system-ui|ui-sans-serif|ui-serif|ui-monospace|sans-serif|serif|monospace|-apple-system|BlinkMacSystemFont|Segoe UI|Roboto|Helvetica|Arial)$/i;
+    if (family && !generic.test(family)) {
+      const faces = [...document.fonts].filter((f) => f.family.replace(/^["']|["']$/g, '') === family);
+      if (!faces.some((f) => f.status === 'loaded'))
+        out.push({
+          check: 'font-not-loaded',
+          detail: `The page asks for "${family}" but no ${family} font file is loaded (${faces.length ? 'declared, never loaded' : 'no @font-face at all'}): the browser falls back to the system font. Install it (e.g. @fontsource/${family.toLowerCase().replace(/\s+/g, '-')}) and import it in main.tsx`,
+        });
+    }
+  }
   // Same audit: page titles shrank to "M…" at 1024. The page title must be readable.
   for (const h of root.querySelectorAll('h1')) {
     if (!visible(h)) continue;
@@ -415,6 +478,22 @@ function inspectPage({ fit, isMobile, scope }) {
         detail: `Page title squeezed to ${h.clientWidth}px: "${h.innerText.trim().slice(0, 40)}"`,
         where: [describe(h, false)],
       });
+  }
+  // Run 2 audit: status chips in tables read "Rejected (GS…" / "Dispatched (…" at 1024 and 1440.
+  // A status is the one thing a worker scans the list for: it must never be cut off.
+  for (const chip of root.querySelectorAll('[data-qa=status-chip]')) {
+    if (!visible(chip)) continue;
+    const cut = [chip, ...chip.querySelectorAll('*')].some((el) => el.scrollWidth > el.clientWidth + 1);
+    const box = chip.getBoundingClientRect();
+    const cell = chip.parentElement?.getBoundingClientRect();
+    if (cut || (cell && box.right > cell.right + 1 && getComputedStyle(chip.parentElement).overflow !== 'visible')) {
+      out.push({
+        check: 'chip-truncated',
+        detail: `Status chip cut off: "${chip.innerText.trim().slice(0, 40)}" — give its column room or wrap the row`,
+        where: [describe(chip, false)],
+      });
+      break;
+    }
   }
   // Same audit: split-view Approve/Reject sat 1000px below the screen. Action bars (data-qa="actions")
   // of a detail / form must be on screen without scrolling the page.
@@ -575,6 +654,11 @@ const SEVERITY = {
   'open-failed': 'warn',
   'table-clipped': 'error',
   'title-truncated': 'error',
+  'token-wrapped': 'error',
+  'input-squeezed': 'error',
+  'font-not-loaded': 'error',
+  'overlay-type': 'error',
+  'chip-truncated': 'error',
   'actions-offscreen': 'error',
 };
 
@@ -1131,6 +1215,22 @@ async function main() {
               .waitForSelector(sel, { state: 'visible', timeout: 6000 })
               .then(() => true)
               .catch(() => false);
+            // The overlay must be the kind Figma draws (sheet / centred dialog / drawer / full screen).
+            // RM-PM run 5: six frames drawn as centred dialogs or drawers shipped as bottom sheets, and
+            // the dark theme hid it from the pixel diff.
+            if (shown && sel.startsWith('[data-qa=')) {
+              const want = t.frames.map((slug) => figmaOverlay(slug)).find(Boolean);
+              if (want) {
+                const rect = await page.evaluate(overlayRect, sel);
+                const vp = page.viewportSize();
+                const got = rect && classifyOverlay(rect, vp.width, vp.height);
+                if (got && got !== want.kind)
+                  local.push({
+                    check: 'overlay-type',
+                    detail: `${sel} opens as a ${got} (${Math.round(rect.w)}×${Math.round(rect.h)} at ${Math.round(rect.x)},${Math.round(rect.y)}), but Figma frame ${want.slug} draws a ${want.kind} (${want.w}×${want.h} in ${want.W}×${want.H}): use the matching Dialog variant, or ask the designer`,
+                  });
+              }
+            }
             if (!shown)
               local.push({
                 check: 'coverage-state-unverified',
@@ -1159,6 +1259,79 @@ async function main() {
 
 const shardFile = (i) => path.join(OUT_DIR, `audit-shard-${i}.json`);
 const depsOut = () => Object.fromEntries([...depsByRoute].map(([p, set]) => [p, [...set].sort()]));
+
+
+// ------------------------------------------------------- overlay type ---
+
+/** sheet | drawer | centred dialog | full screen, from a panel's box in its screen. */
+function classifyOverlay({ x, y, w, h }, W, H) {
+  const tol = Math.max(4, W * 0.01);
+  const left = x <= tol;
+  const right = x + w >= W - tol;
+  const top = y <= tol;
+  const bottom = y + h >= H - tol;
+  if (left && right && top && bottom) return 'full screen';
+  if (left && right && bottom) return 'bottom sheet';
+  if (top && bottom && (left || right)) return `${left ? 'left' : 'right'} drawer`;
+  return 'centred dialog';
+}
+
+/** Runs in the page: the visible panel of an opened overlay (not its full-screen backdrop wrapper). */
+function overlayRect(sel) {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const box = (e) => e.getBoundingClientRect();
+  const covers = (r) => r.width >= W - 2 && r.height >= H - 2;
+  let panel = el;
+  if (covers(box(el))) {
+    const inner = [...el.querySelectorAll('[role=dialog], [role=menu], [data-qa-panel], div')]
+      .filter((e) => {
+        const r = box(e);
+        return r.width > 40 && r.height > 40 && !covers(r);
+      })
+      .sort((a, b) => box(b).width * box(b).height - box(a).width * box(a).height)[0];
+    if (inner) panel = inner;
+  }
+  const r = box(panel);
+  return { x: r.x, y: r.y, w: r.width, h: r.height };
+}
+
+const overlayCache = new Map();
+/** What Figma draws above its scrim in a frame: { kind, w, h, W, H, slug } or null when there is none. */
+function figmaOverlay(slug) {
+  if (overlayCache.has(slug)) return overlayCache.get(slug);
+  let result = null;
+  try {
+    const inv = readInventory().get(slug);
+    const file = inv?.spec && path.join(ROOT, 'design-ref', inv.spec);
+    const spec = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).spec : null;
+    const kids = spec?.children ?? [];
+    const W = spec?.w;
+    const H = spec?.h;
+    const isScrim = (c) =>
+      /scrim|overlay|backdrop|dim/i.test(c.name ?? '') ||
+      (c.w >= W - 2 && c.h >= H - 2 && /^#[0-9a-f]{6}([0-7][0-9a-f]|[89a-e][0-9a-f])$/i.test(String(c.fill ?? '')));
+    const i = kids.findIndex(isScrim);
+    const panel = i >= 0 ? kids.slice(i + 1).find((c) => c.w > 40 && c.h > 40) : null;
+    if (panel && W && H)
+      result = { kind: classifyOverlay({ x: panel.x - (spec.x ?? 0), y: panel.y - (spec.y ?? 0), w: panel.w, h: panel.h }, W, H), w: panel.w, h: panel.h, W, H, slug };
+  } catch {
+    result = null;
+  }
+  overlayCache.set(slug, result);
+  return result;
+}
+
+let inventoryMap = null;
+function readInventory() {
+  if (inventoryMap) return inventoryMap;
+  const p = path.join(ROOT, 'design-ref/inventory.json');
+  const frames = fs.existsSync(p) ? (JSON.parse(fs.readFileSync(p, 'utf8')).frames ?? []) : [];
+  inventoryMap = new Map(frames.map((f) => [f.slug, f]));
+  return inventoryMap;
+}
 
 /**
  * Coverage-state targets: every "route:/x?state=s" / "?open=d" entry in design-ref/coverage.json,
@@ -1486,10 +1659,15 @@ async function selfTest() {
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.setContent(`<!doctype html><html><body style="margin:0;font:14px sans-serif">
     <div style="display:flex;width:300px"><h1 style="min-width:0;width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin:0">Materials Received</h1></div>
+    <div style="width:60px"><span data-qa="status-chip" style="display:inline-flex;max-width:100%;min-width:0"><span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Rejected (GSO)</span></span></div>
     <div style="width:400px;overflow-x:auto"><table><tr><td style="white-space:nowrap">Item code</td><td style="white-space:nowrap">A long material name column</td><td style="white-space:nowrap">Qty sent</td><td>UOM</td><td style="white-space:nowrap">Status chip</td></tr></table></div>
+    <div style="width:70px;font:14px monospace">REQ-2026-01420</div>
+    <div style="display:flex;width:90px"><input value="1250.5" style="width:34px;min-width:0"><span style="width:60px">KG</span></div>
     <div style="height:2000px"></div><div data-qa="actions"><button>Approve</button></div>
   </body></html>`);
   const layout = new Set((await page.evaluate(inspectPage, { fit: false, isMobile: true })).map((f) => f.check));
+  await page.setContent(`<!doctype html><html><body style="margin:0;font-family:'Kit Missing Font',sans-serif">Hello</body></html>`);
+  const fonts = new Set((await page.evaluate(inspectPage, { fit: false, isMobile: false })).map((f) => f.check));
   await browser.close();
   const expected = [
     [found, 'horizontal-scroll'],
@@ -1506,6 +1684,10 @@ async function selfTest() {
     [forms, 'form-accepts-invalid'],
     [layout, 'table-clipped'],
     [layout, 'title-truncated'],
+    [layout, 'token-wrapped'],
+    [layout, 'input-squeezed'],
+    [fonts, 'font-not-loaded'],
+    [layout, 'chip-truncated'],
     [layout, 'actions-offscreen'],
   ];
   let ok = true;
@@ -1546,6 +1728,10 @@ async function selfTest() {
     ['coverage state: no frame size → widest viewport', at('/items?state=x') === 'wide/light'],
     ['coverage state: plain route entries are not states', !targets.some((x) => x.target === '/items')],
     ...recheckSelfTests(),
+    ['overlay: bottom sheet', classifyOverlay({ x: 0, y: 420, w: 390, h: 424 }, 390, 844) === 'bottom sheet'],
+    ['overlay: centred dialog', classifyOverlay({ x: 20, y: 327, w: 350, h: 160 }, 390, 844) === 'centred dialog'],
+    ['overlay: right drawer', classifyOverlay({ x: 960, y: 0, w: 480, h: 1024 }, 1440, 1024) === 'right drawer'],
+    ['overlay: full screen', classifyOverlay({ x: 0, y: 0, w: 390, h: 844 }, 390, 844) === 'full screen'],
     ['coverage state: --only filters by path', coverageTargets(cfg, '/home', { coverage: { a: 'route:/home?open=x', b: 'route:/items?open=y' }, inventory: [] }).length === 1],
   ];
   for (const [name, pass] of covChecks) {

@@ -7,6 +7,8 @@
  *      "scenario": "default", "open": "create-item", "mask": ["[data-qa=clock]"] }]
  * Figma exports at 2x by default; set "scale" to match the export. The PNG's size decides the viewport
  * height if "viewport.height" is omitted (full-frame exports).
+ * Each frame is also compared in the other theme against its same-as twin (see twinJobs below).
+ * Thresholds: qa.config "pixel": { "warnAbovePercent": 1, "errorAbovePercent": 2.5, "twins": true }.
  * Usage: node kit/gate/pixel-diff.mjs [--only items]
  * Writes qa-report/pixel/<frame>.{actual,diff}.png and qa-report/pixel.md. Exit 1 if any frame is over the error threshold.
  */
@@ -22,16 +24,59 @@ const cfg = loadConfig();
 const framesFile = path.join(ROOT, 'design-ref/frames.json');
 const frames = fs.existsSync(framesFile) ? JSON.parse(fs.readFileSync(framesFile, 'utf8')) : [];
 const only = args.val('--only');
-const todo = frames.filter(
+const mapped = frames.filter(
   (f) => !only || f.frame.toLowerCase().includes(only.toLowerCase()) || f.route.includes(only),
 );
+// Other-theme twins. On a near-black theme pixelmatch (threshold 0.15) can't see wrong cards, panels or
+// overlays: 21 known-wrong DigiScrapyard screens and 11 wrong RM-PM pairs scored under 9%. Their light
+// twins scored 50–83%. So each mapped frame is also compared in the other theme against its
+// `same-as:` twin in coverage.json (theme read from the twin PNG's brightness). qa.config
+// "pixel": { "twins": false } turns it off.
+const twinJobs = [];
+if (cfg.pixel?.twins !== false && (cfg.themes?.length ?? 0) > 1) {
+  const covFile = path.join(ROOT, 'design-ref/coverage.json');
+  const invFile = path.join(ROOT, 'design-ref/inventory.json');
+  const coverage = fs.existsSync(covFile) ? JSON.parse(fs.readFileSync(covFile, 'utf8')) : {};
+  const inv = fs.existsSync(invFile) ? (JSON.parse(fs.readFileSync(invFile, 'utf8')).frames ?? []) : [];
+  const pngOf = new Map(inv.map((x) => [x.slug, x.png ?? `${x.slug}.png`]));
+  const themeOf = (file) => {
+    const img = PNG.sync.read(fs.readFileSync(file));
+    let sum = 0;
+    const step = 4 * 97;
+    let n = 0;
+    for (let i = 0; i < img.data.length; i += step, n++)
+      sum += 0.2126 * img.data[i] + 0.7152 * img.data[i + 1] + 0.0722 * img.data[i + 2];
+    return sum / n > 140 ? 'light' : 'dark';
+  };
+  for (const f of mapped) {
+    const slug = f.png.replace(/\.png$/, '');
+    const own = f.theme ?? cfg.themes[0];
+    for (const [twin, v] of Object.entries(coverage)) {
+      if (v !== `same-as:${slug}`) continue;
+      const file = path.join(ROOT, 'design-ref/png', pngOf.get(twin) ?? `${twin}.png`);
+      if (!fs.existsSync(file)) continue;
+      const theme = themeOf(file);
+      if (theme === own || !cfg.themes.includes(theme)) continue;
+      const already = mapped.some(
+        (m) => m.route === f.route && (m.theme ?? cfg.themes[0]) === theme && m.viewport?.width === f.viewport?.width && m.open === f.open,
+      );
+      if (already) break;
+      twinJobs.push({ ...f, frame: `${f.frame} (${theme} twin)`, png: path.relative(path.join(ROOT, 'design-ref/png'), file), theme });
+      break;
+    }
+  }
+}
+const todo = [...mapped, ...twinJobs];
 if (!todo.length) {
   console.log('pixel: no frames mapped in design-ref/frames.json — skipped');
   writeOut('pixel.md', '# Pixel diff\n\nNo frames mapped in design-ref/frames.json.\n');
   process.exit(0);
 }
-const warnAt = cfg.pixel?.warnAbovePercent ?? 3;
-const errorAt = cfg.pixel?.errorAbovePercent ?? 12;
+// Screens that really match score ≤ ~1% on this metric; visibly wrong ones 1–9% (DigiScrapyard run 2
+// and RM-PM run 5 fidelity audits). 3% / 12% passed every wrong screen, so the defaults are tight.
+// Live data that can't match Figma (clocks, counts): mask it ("mask") or serve Figma's records.
+const warnAt = cfg.pixel?.warnAbovePercent ?? 1;
+const errorAt = cfg.pixel?.errorAbovePercent ?? 2.5;
 const dir = path.join(OUT_DIR, 'pixel');
 fs.mkdirSync(dir, { recursive: true });
 const slug = (s) =>

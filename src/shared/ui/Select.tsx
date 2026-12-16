@@ -5,6 +5,7 @@ import { useI18n } from '@/shared/i18n/i18n';
 import { cn } from '@/shared/lib/cn';
 import { qaOpenRequested } from '@/shared/qa';
 import { fieldBox, labelClass } from './Field';
+import { KeepTokens } from './KeepTokens';
 
 export type Option = { value: string; label: string; hint?: string };
 
@@ -219,9 +220,13 @@ export function Select({
                       )}
                     >
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="break-words">{o.label}</span>
+                        <span className="break-words">
+                          <KeepTokens text={o.label} />
+                        </span>
                         {o.hint ? (
-                          <span className="text-caption break-words text-muted">{o.hint}</span>
+                          <span className="text-caption break-words text-muted">
+                            <KeepTokens text={o.hint} />
+                          </span>
                         ) : null}
                       </span>
                       {isSel ? <Check size={16} aria-hidden className="shrink-0 text-primary" /> : null}

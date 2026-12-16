@@ -9,7 +9,8 @@
  *       "route:/path?query"        built; reproduced at that route (path must be in qa.config routes).
  *                                  ?state=s / ?open=d are opened by the audit, which needs
  *                                  data-qa-state="s" / data-qa="d" on screen (coverage-state-unverified)
- *       "same-as:<slug>"           same screen/state as another covered frame (e.g. light copy, duplicate)
+ *       "same-as:<slug>"           same screen/state as another covered frame (e.g. light copy, duplicate);
+ *                                  frames with different names need "same-as:<slug> — <why>"
  *       "component"                design-system / component sheet, not a screen
  *       "not-a-screen: <why>"      cover, notes, flow arrows, annotations …
  *       "descoped: <decision id>"  the developer said not to build it; the id must be in docs/DECISIONS.md
@@ -45,6 +46,15 @@ const problems = [];
 const counts = { pixel: 0, route: 0, 'same-as': 0, component: 0, 'not-a-screen': 0, descoped: 0, missing: 0 };
 const missing = [];
 
+/** A frame name without theme / copy / version words, to tell twins from different states. */
+const sameAsName = (name) =>
+  String(name ?? '')
+    .toLowerCase()
+    .replace(/\b(light|dark|copy|v\d+|new|old|final|latest)\b/g, '')
+    .replace(/[\s·()_-]+\d*$/, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
 function resolve(slug, seen = new Set()) {
   if (pixel.has(slug)) return 'pixel';
   const v = coverage[slug];
@@ -55,7 +65,16 @@ function resolve(slug, seen = new Set()) {
     return 'route';
   }
   if (v.startsWith('same-as:')) {
-    const other = v.slice(8).trim();
+    const [target, reason] = v.slice(8).split(/\s+—\s+/);
+    const other = target.trim();
+    // A light/dark twin or a copy has the same name; a different name is a different state, and
+    // RM-PM run 5 mapped "camera permission error" → "camera live" and "filled" → "empty". Say why.
+    const a = bySlug.get(slug);
+    const b = bySlug.get(other);
+    if (a && b && sameAsName(a.name) !== sameAsName(b.name) && !reason?.trim())
+      problems.push(
+        `${slug}: same-as ${other}, but "${a.name}" and "${b.name}" are different frames: build its state (route:…?state=) or write "same-as:${other} — <why it looks the same>"`,
+      );
     if (!bySlug.has(other)) problems.push(`${slug}: same-as ${other}, which is not in the inventory`);
     if (seen.has(other)) return null;
     seen.add(slug);
@@ -67,7 +86,10 @@ function resolve(slug, seen = new Set()) {
     return 'not-a-screen';
   }
   if (v.startsWith('descoped')) {
-    const id = v.split(':')[1]?.trim();
+    // The decision id may sit anywhere: "descoped: V2", "descoped (V2: superseded)" (RM-PM run 5 failed
+    // its full gate late on the second form).
+    const ids = v.match(/\b[A-Z]{1,4}-?\d+\b/g) ?? [];
+    const id = ids.find((x) => decisions.includes(x)) ?? ids[0];
     if (!id || !decisions.includes(id))
       problems.push(`${slug}: descoped without a developer decision in docs/DECISIONS.md (${id ?? 'no id'})`);
     return 'descoped';
@@ -106,6 +128,8 @@ for (const f of missing) {
 const total = inventory.length;
 const built = counts.pixel + counts.route + counts['same-as'];
 const pct = total ? Math.round(((total - counts.missing) / total) * 100) : 0;
+// same-as chains resolve a frame more than once: report each problem once.
+problems.splice(0, problems.length, ...new Set(problems));
 const fail = !warnOnly && (counts.missing > 0 || problems.length > 0);
 
 const md = [

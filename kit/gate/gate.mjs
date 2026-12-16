@@ -32,8 +32,11 @@ const recheck = args.has('--recheck') && !quick && !only;
 const auditArgs = [];
 if (quick) {
   const vps = Object.keys(cfg.viewports);
+  // Phone, 1024 tablet landscape and desktop: RM-PM run 5's token-wrapped errors existed only at
+  // 1024×768 and first showed in a 1 h 45 min full run.
   const pick = [
     vps.find((v) => cfg.viewports[v].mobile) ?? vps[0],
+    ...(vps.includes('tablet-landscape') ? ['tablet-landscape'] : []),
     vps.includes('desktop') ? 'desktop' : vps.at(-1),
   ];
   auditArgs.push(
@@ -69,6 +72,8 @@ const steps = [
     ? []
     : [
         ['Pixel diff', 'node', ['kit/gate/pixel-diff.mjs']],
+        // Values, not pixels: font size/weight/line height/colour of every Figma text on mapped frames.
+        ['Spec check', 'node', ['kit/gate/spec-check.mjs']],
         ['Build', 'npx', ['vite', 'build']],
       ]),
 ];
@@ -103,6 +108,7 @@ const summary = [
   read('static.md') && `---\n${read('static.md')}`,
   read('flows.md') && `---\n${read('flows.md')}`,
   read('pixel.md') && `---\n${read('pixel.md')}`,
+  read('spec.md') && `---\n${read('spec.md')}`,
 ]
   .filter(Boolean)
   .join('\n');

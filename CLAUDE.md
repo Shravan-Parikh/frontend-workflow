@@ -48,7 +48,11 @@ The whole process is below. Do the phases **in order**. **Do not write app code 
 - Every size, spacing, colour, radius, font, shadow comes from `design-ref/frames/*.json` (or the Figma MCP). If a value isn't there, ask; don't eyeball a PNG. `node kit/figma/spec-tree.mjs <spec> <depth>` prints a frame's layout tree; `node kit/figma/spec-fills.mjs <spec>` its colours.
 - Ship the exact Figma colours. If one fails contrast, it becomes a designer question — never change it silently.
 - Copy comes from Figma, word for word, into `src/shared/i18n/messages/en.json`. Figma sample text (Olivia Rhye, untitledui, lorem ipsum, john doe, @example.com) is never shipped — ask the designer for real copy or use neutral realistic data in mocks.
-- Use `npm run qa:measure -- <route> "<selector>"` to compare built values with the spec, number by number, for every screen.
+- Use `npm run qa:measure -- <route> "<selector>"` to compare built values with the spec, number by number, for every screen. The full gate's **spec check** (`npm run qa:spec`) does it for every Figma text on every pixel-mapped frame: size, weight, line height and colour must match (error), position within 8 px and copy word for word (warnings — read them).
+- The pixel diff is a backstop, not the proof: dark designs hide wrong cards, panels and overlays from it. Thresholds are tight (warn > 1 %, error > 2.5 %) and every mapped frame is also compared in the other theme against its light/dark twin. Mask live data (`mask`) or give the frame a scenario with Figma's own records.
+- Fonts are loaded for real (`@fontsource/<family>` imported in `main.tsx`, the weights Figma uses). Naming a font in `--font-sans` is not loading it: computed styles still report the name (gate: `font-not-loaded`).
+- Shared components (sheet, dialogs, filter panel, cards, buttons) are measured once against their Figma design-system frames (`component` entries) before screens use them: a wrong shared title size repeats on every screen (RM-PM run 5).
+- `same-as:` only for a frame that really looks the same (light/dark twin, exact copy). A frame with a different name is a different state: build it (`route:…?state=`), or write `same-as:<slug> — <why it looks the same>` (gate error otherwise).
 - Build every frame in the inventory. A frame you skip is a bug QA will file.
 
 **Layout — the scroll contract** (enforced by the gate)
@@ -57,7 +61,7 @@ The whole process is below. Do the phases **in order**. **Do not write app code 
 - Wide content (tables, charts, timelines) scrolls inside its own `overflow-x-auto` box. The page never scrolls sideways at 360px.
 - Fit-to-screen pages (login, kiosk, dashboards designed as one screen) get `data-fit`, and must not scroll at any viewport in `qa.config.json`.
 - Every flex/grid child holding text gets `min-w-0`; long text uses `<Truncate>` (with title) or wraps on purpose. Fixed widths only where Figma has them.
-- Dialogs: the shared `Dialog` (body scrolls, header/footer stay). Mobile: `variant="sheet"` (bottom sheet, default) or `variant="centered"` — whichever the Figma mobile frames show.
+- Dialogs: the shared `Dialog` (body scrolls, header/footer stay). The overlay type is what the Figma frame draws at that size: bottom sheet, centred dialog, side drawer or full screen (`variant`). The gate compares each `?open=` state with its frame (`overlay-type`). A kit default that differs from Figma (sheet on phones, a date-range row, stacked buttons) is a designer question, never applied silently.
 - Page chrome: the shared `Page` (app bar / top bar / docked footer slots) — never a page-level header of your own.
 - Every dialog, menu, drawer and popover opens from the URL (`?open=<name>`) and every demo state shows with `?state=<name>` (`useQaOpen` / `qaState` in `src/shared/qa`), so the gate can check each one at the viewport its frame was drawn for.
 
@@ -73,6 +77,8 @@ The whole process is below. Do the phases **in order**. **Do not write app code 
 - All API calls go through `src/shared/lib/http.ts` with a Zod schema. Errors map to `errors.<code>` messages — raw error text never reaches the screen.
 - **Real API first**: if a backend or an existing frontend exists (`api.source`), its endpoints and fields are the contract: read them at intake into `docs/api/endpoints.md`, never design a parallel one. No doc and no source → a blocking developer question.
 - **API doc**: no doc in `project.config.json` → `api.docs` is a blocking developer question. If the developer says build without it, design one REST contract, write it to `docs/api/<area>.md`, keep each feature's endpoints + Zod schemas in one `api/*.ts`, and say plainly in HANDOFF that the data layer is a placeholder to swap.
+- Mock lifecycles keep every record somewhere: a partly received, escalated or rejected record shows in a list with its true status (RM-PM run 5: an escalated return vanished from every warehouse list; a GSO rejection read "Resolved"). Write the status → list/label table in the feature's `model/` and test it.
+- Times and dates show in the project's time zone (`src/shared/lib/dates.ts`, `timeZone`), as Figma writes them ("10:42 AM", not "05:42 am").
 - Every endpoint gets an MSW handler (in `src/mocks/handlers.ts`) built from the API docs, covering all scenarios, so the app runs end to end with no backend. Mock data is realistic for the domain, deterministic, and never Figma sample text.
 - Server state = TanStack Query; forms = React Hook Form + Zod (messages are i18n keys); URL state (filters, tabs, page) in search params.
 
@@ -96,6 +102,8 @@ The whole process is below. Do the phases **in order**. **Do not write app code 
 - Every route inside the shell has an `errorElement` (static check): a page crash keeps the nav. The tab title comes from `project.config.json` → `app.name` (`npm run parts` writes it).
 
 **Process**
+- i18n with parts: `src/shared/i18n/messages/<lang>.json` is generated by `npm run parts` from `parts/<lang>/*.json`; never edit it directly (the merge refuses and names the keys).
+- Memory: on a 16 GB machine run the full gate and browser auditors one after the other, never together; the audit picks its worker count from free memory.
 - Update `PROGRESS.md` after every step (phase, what's done, gate result, time). It is how the work is resumed and reviewed.
 - Before saying anything is done: run the gate and quote its result. Never claim a check passed without running it.
 - When unsure about design intent, add it to the designer questions; about behaviour/data/scope, to the developer questions. Don't silently pick.

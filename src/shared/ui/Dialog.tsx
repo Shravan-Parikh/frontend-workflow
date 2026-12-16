@@ -1,7 +1,7 @@
 // qa-ignore: viewport-unit — a modal is capped to the dynamic viewport on purpose
 import * as RadixDialog from '@radix-ui/react-dialog';
 import { AlertTriangle, Check, Info, X, type LucideIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useI18n } from '@/shared/i18n/i18n';
 import { cn } from '@/shared/lib/cn';
 import { useQaAutoOpen } from '@/shared/qa';
@@ -201,6 +201,10 @@ const ICON: Record<ResultTone, LucideIcon> = {
  * The result of a submit (CLAUDE.md: every submit ends in a visible result): round tone icon,
  * centred title + message, one full-width action ("Done"). data-qa="result-dialog" for the flows.
  */
+let lastPointerDown = -1;
+if (typeof document !== 'undefined')
+  document.addEventListener('pointerdown', () => (lastPointerDown = performance.now()), true);
+
 export function ResultDialog({
   open,
   onClose,
@@ -224,8 +228,19 @@ export function ResultDialog({
 }) {
   const { t } = useI18n();
   const Icon = ICON[tone];
+  // The second tap of a double-tapped submit can start before the result opens and land on Done or
+  // the overlay, closing it unseen (DigiScrapyard run 2). Ignore a close whose pointerdown came before
+  // the dialog opened; a tap that starts after it opened, or a key press, closes as usual.
+  const openedAt = useRef(0);
+  useEffect(() => {
+    if (open) openedAt.current = performance.now();
+  }, [open]);
+  const close = () => {
+    if (lastPointerDown < openedAt.current && performance.now() - openedAt.current < 600) return;
+    onClose();
+  };
   const onOpenChange = (o: boolean) => {
-    if (!o) onClose();
+    if (!o) close();
   };
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -255,7 +270,7 @@ export function ResultDialog({
           </div>
           {children}
           <div className="flex w-full flex-col gap-3">
-            <Button className="w-full justify-center" onClick={onClose}>
+            <Button className="w-full justify-center" onClick={close} data-qa="result-done">
               {actionLabel ?? t('common.done')}
             </Button>
             {secondary}

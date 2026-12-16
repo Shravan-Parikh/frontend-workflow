@@ -9,10 +9,17 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 // Parallel builders: QA_OUT_DIR=qa-report/<area> (or --out <dir>) keeps each builder's reports apart.
+// A run with --only and no folder of its own writes to qa-report/only-<route>/, so two builders' quick
+// runs (or a quick run during a full one) never overwrite each other's reports (RM-PM run 5).
 const outArg = process.argv.indexOf('--out');
+const onlyArg = process.argv.indexOf('--only');
+const onlyDir =
+  onlyArg > -1 && process.argv[onlyArg + 1]
+    ? `qa-report/only-${process.argv[onlyArg + 1].replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'root'}`
+    : null;
 export const OUT_DIR = path.resolve(
   ROOT,
-  outArg > -1 ? process.argv[outArg + 1] : process.env.QA_OUT_DIR || 'qa-report',
+  outArg > -1 ? process.argv[outArg + 1] : process.env.QA_OUT_DIR || onlyDir || 'qa-report',
 );
 
 export function loadConfig() {
@@ -145,6 +152,8 @@ export const GATE_OUTPUTS = [
   'pixel.md',
   'pixel.json',
   'pixel/',
+  'spec.json',
+  'spec.md',
   'static.json',
   'static.md',
 ];

@@ -35,6 +35,8 @@ export function Providers({ children }: { children: ReactNode }) {
             // Above the docked page footer (AppShell sets --toast-offset from its height).
             containerStyle={{ bottom: 'calc(var(--toast-offset, 0rem) + 1rem)' }}
             toastOptions={{
+              // Success stays 5 s: long enough to read and for the flows' result-vanished window.
+              success: { duration: 5000 },
               className: '!bg-surface !text-fg !text-body !shadow-raised !border !border-border',
             }}
           >

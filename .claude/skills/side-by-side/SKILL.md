@@ -13,7 +13,8 @@ The gate checks the rebuild against Figma and against itself. It can't see what 
 - Smoke test both with one Playwright login + screenshot before starting auditors.
 
 ## 2. Audit, one role per auditor (parallel subagents)
-Fill `kit/templates/AUDIT-BRIEF.md` into `docs/audit/BRIEF.md`. Each auditor drives both apps through every screen and flow of its role at 390×844, 768×1024, **1024×768** and 1440×900, dark + light; forces errors/empty/slow/long text on the rebuild with `page.route`; reads the existing app's source where its mock can't be forced; writes `docs/audit/<role>.md` (verdict per row: Rebuild better · Parity · Existing better · Bug in rebuild · Bug in existing, with severity, fix and file). Auditors only read and screenshot — no app edits. They share the rebuild's in-memory data: tell them to create their own test records.
+Fill `kit/templates/AUDIT-BRIEF.md` into `docs/audit/BRIEF.md`. Each auditor drives both apps through every screen and flow of its role at 390×844, 768×1024, **1024×768** and 1440×900, dark + light; forces errors/empty/slow/long text on the rebuild with `page.route`; reads the existing app's source where its mock can't be forced; writes `docs/audit/<role>.md` (verdict per row: Rebuild better · Parity · Existing better · Bug in rebuild · Bug in existing, with severity, fix and file). Auditors only read and screenshot — no app edits. They share the rebuild's in-memory data: tell them to create their own test records. Each auditor gets its own scratch folder (`qa-report/audit/<role>/scripts/`), never the project root. Serve the rebuild with `npm run demo:serve` (its `?msw=` / `?state=` / `?open=` work there). Don't run auditors while a full gate runs on a 16 GB machine.
+Also run one **fidelity auditor**: DOM-vs-spec on 6–8 key screens, the overlay type of every dialog, light twins of screens with overlays, and whether any `same-as:` hides a different state.
 
 ## 3. Summarise
 `docs/audit/SUMMARY.md`: verdict per role, counts, what's better in the rebuild, P0 (blocks release) / P1 / P2 fixes with files, designer/developer questions (answer with the complete default when unattended, record in DECISIONS). Spot-check the P0 claims in the code before reporting them.
@@ -21,7 +22,8 @@ Fill `kit/templates/AUDIT-BRIEF.md` into `docs/audit/BRIEF.md`. Each auditor dri
 ## 4. Turn bug classes into checks, then fix
 1. For every finding the gate missed, decide the class and add the check first — audit (`kit/gate/audit.mjs`, with a self-test fixture), static rule (`kit/gate/static-check.mjs`), lint, or a **flow** (`kit/gate/flows.mjs`). Record the rule in `docs/DECISIONS.md` (A1…) and in CLAUDE.md if it is general.
 2. Fix shared causes yourself (`src/shared`), then fixers per area in parallel with `kit/templates/FIX-BRIEF.md` → `docs/audit/FIX-BRIEF.md`: every *Bug in rebuild*, every *Existing better* feature, cheap *Parity* improvements, gate errors in their routes.
-3. Write each role's main tasks as flows (`qa/parts/<area>.json` → `flows`), `npm run qa:gate:recheck` to 0 errors, then re-run the audit on the rows that were behind and update `SUMMARY.md` with the after state.
+3. Write each role's main tasks as flows (`qa/parts/<area>.json` → `flows`), `npm run qa:gate:recheck` to 0 errors.
+4. **Re-audit the rows that were behind** on a fresh build (one agent, one browser): fixers' "done" is a claim, not a result (RM-PM run 5: 2 of 50 rows reported fixed were still behind). Update `SUMMARY.md` with the after state.
 
 ## 5. Report
 Before/after counts per role, what was brought over from the existing app, new gate checks, anything still behind with the reason. Add what the kit was missing to `docs/KIT-FEEDBACK.md`.

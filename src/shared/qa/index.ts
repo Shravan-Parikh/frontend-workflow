@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { isMockEnabled } from '@/shared/config/runtime';
+import { qaHooksEnabled } from '@/shared/config/runtime';
 
 /**
  * URL hooks for the QA gate and for designers' links:
@@ -27,7 +27,7 @@ export function useQaOpen(name: string | undefined) {
 
 /** Demo states asked for with ?state= (mock / dev builds only, never in production). */
 export function qaState(): string[] {
-  if (!isMockEnabled || typeof window === 'undefined') return [];
+  if (!qaHooksEnabled || typeof window === 'undefined') return [];
   return new URLSearchParams(window.location.search).getAll('state');
 }
 

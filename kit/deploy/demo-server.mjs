@@ -7,6 +7,7 @@
  *
  *   npm run demo:serve                         build + serve on :8790
  *   PORT=9000 DEMO_SCENARIO=error npm run demo:serve -- --no-build
+ *   Per tab: ?msw=error / ?state=… / ?open=… work (VITE_QA_HOOKS build); --no-qa-hooks for a clean demo.
  *
  * Any host that runs Node can serve it (a VM behind Caddy/nginx: reverse_proxy to this port).
  * Mock data lives in memory: it resets when the server restarts.
@@ -25,7 +26,12 @@ const PORT = Number(process.env.PORT ?? 8790);
 const API = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/config.json'), 'utf8')).apiBaseUrl ?? '/api';
 
 if (!process.argv.includes('--no-build')) {
-  const r = spawnSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit' });
+  // VITE_QA_HOOKS: ?state= / ?open= / ?msw= work on the demo (auditors and QA open states by URL).
+  const r = spawnSync('npm', ['run', 'build'], {
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: { ...process.env, VITE_QA_HOOKS: process.argv.includes('--no-qa-hooks') ? 'false' : 'true' },
+  });
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 if (!fs.existsSync(path.join(DIST, 'index.html'))) {
@@ -68,6 +74,11 @@ async function answerApi(req, res) {
     ),
     body,
   });
+  // ?msw=<scenario> in the tab → x-demo-scenario header (src/shared/lib/http.ts); else DEMO_SCENARIO.
+  const wanted = req.headers['x-demo-scenario'];
+  scenario.setServerScenario(
+    typeof wanted === 'string' && scenario.SCENARIOS.includes(wanted) ? wanted : (process.env.DEMO_SCENARIO ?? 'default'),
+  );
   const response = await getResponse(handlers, request, { baseUrl: `http://${req.headers.host}` });
   if (!response) {
     res.writeHead(404, { 'content-type': 'application/json' });

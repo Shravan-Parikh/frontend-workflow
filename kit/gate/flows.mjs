@@ -21,7 +21,12 @@
  *     "submit": "[data-qa=submit]",   // double-tapped: exactly ONE mutating API request must go out
  *     "expect": "[data-qa=result-dialog]" }   // must appear after the submit
  *
- * Checks: double-submit, submit-not-sent, submit-no-result, draft-lost, flow-step-failed (all errors).
+ * Steps may include { "blocked": "<submit selector>", "why": "no photo" }: with a required field still empty,
+ * tapping it must send nothing (required-not-enforced).
+ * qa.config "flowIgnoreRequests": ["/heartbeat"] — background requests that are not submits.
+ * Auth requests (/auth/) are never counted as submits: a login flow should use `expect`, not `submit`.
+ * Checks: double-submit, submit-not-sent, submit-no-result, result-vanished, required-not-enforced, draft-lost,
+ * flow-step-failed (all errors).
  *   node kit/gate/flows.mjs [--only <name|path>] [--allow-none]   ·   node kit/gate/flows.mjs --selftest
  * No flows at all is an error in the full gate; --allow-none (the quick gate) only reports it.
  */
@@ -30,12 +35,14 @@ import { ensureServer, loadConfig, newContext, parseArgs, urlFor, writeOut } fro
 
 const args = parseArgs();
 
-const isMutation = (req, apiPrefix) =>
+// Not user submits: auth calls and background pings (qa.config `flowIgnoreRequests`, e.g. a heartbeat).
+const isMutation = (req, apiPrefix, ignore = []) =>
   req.method() !== 'GET' &&
   req.method() !== 'HEAD' &&
   req.method() !== 'OPTIONS' &&
   new URL(req.url()).pathname.startsWith(apiPrefix) &&
-  !/\/auth\//.test(req.url());
+  !/\/auth\//.test(req.url()) &&
+  !ignore.some((p) => new URL(req.url()).pathname.includes(p));
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
@@ -79,7 +86,7 @@ export async function runFlow(page, cfg, flow, { apiPrefix = '/api/' } = {}) {
   const out = [];
   const mutations = [];
   page.on('request', (req) => {
-    if (isMutation(req, apiPrefix)) mutations.push(`${req.method()} ${new URL(req.url()).pathname}`);
+    if (isMutation(req, apiPrefix, cfg.flowIgnoreRequests)) mutations.push(`${req.method()} ${new URL(req.url()).pathname}`);
   });
   if (flow.path) await page.goto(urlFor(cfg, flow.path, 'default'), { waitUntil: 'networkidle' });
   for (const [i, step] of (flow.steps ?? []).entries()) {
@@ -101,6 +108,20 @@ export async function runFlow(page, cfg, flow, { apiPrefix = '/api/' } = {}) {
               detail: `After a refresh at step ${i + 1}, ${sel} is "${after ?? '(gone)'}" (was "${before[k]}"): keep the draft in the URL or sessionStorage`,
             });
         }
+        continue;
+      }
+      if (step.blocked) {
+        // A required field is still empty (photo, reason, quantity): tapping submit must send nothing.
+        const n = mutations.length;
+        const b = await visible(page, step.blocked);
+        await b.click({ timeout: 4000, force: true }).catch(() => {});
+        await page.waitForTimeout(800);
+        const sent = mutations.slice(n);
+        if (sent.length)
+          out.push({
+            check: 'required-not-enforced',
+            detail: `Step ${i + 1}: ${step.blocked} sent ${sent.join(', ')} while ${step.why ?? 'a required field was empty'}: block the submit and show the message`,
+          });
         continue;
       }
       await runStep(page, cfg, step);
@@ -138,11 +159,20 @@ export async function runFlow(page, cfg, flow, { apiPrefix = '/api/' } = {}) {
       .then(() => true)
       .catch(() => false);
   await page.waitForTimeout(1200);
+  // The result must stay until the user dismisses it: a list refetch that unmounts it leaves them guessing.
+  let resultVanished = false;
+  if (flow.expect && resultShown) {
+    // Wait for the refetch the submit triggers, then a little more (DigiScrapyard run 2: Accepted /
+    // Rejected / Shred Saved vanished ~1 s after showing; RM-PM run 5: the pallet result at ≥1024).
+    await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    resultVanished = !(await page.locator(`${flow.expect} >> visible=true`).count());
+  }
   const sent = mutations.slice(before);
   if (sent.length === 0)
     out.push({
       check: 'submit-not-sent',
-      detail: `Submit ${flow.submit} sent no request (form thinks nothing changed, or validation blocked valid input)`,
+      detail: `Submit ${flow.submit} sent no request (form thinks nothing changed, or validation blocked valid input; /auth/ calls and qa.config flowIgnoreRequests are not counted)`,
     });
   if (sent.length > 1)
     out.push({
@@ -153,6 +183,11 @@ export async function runFlow(page, cfg, flow, { apiPrefix = '/api/' } = {}) {
     out.push({
       check: 'submit-no-result',
       detail: `After submitting, ${flow.expect} never appeared: the user can't tell it worked (and may tap again)`,
+    });
+  if (resultVanished)
+    out.push({
+      check: 'result-vanished',
+      detail: `${flow.expect} appeared, then disappeared within 3 s without the user closing it (a refetch unmounted it): keep the result until dismissed`,
     });
   return out;
 }
@@ -178,14 +213,25 @@ async function selfTest() {
   await p.goto('data:text/html,<input id="q">');
   for (const f of await runFlow(p, cfg, { steps: [{ fill: '#q', value: '5' }, { reload: true, keep: ['#q'] }] }))
     results[f.check] = true;
+  // Submit that ignores a missing required field → required-not-enforced.
+  p = await page(`<button id="s" onclick="fetch('http://x/api/v1/save',{method:'POST'})">Save</button>`);
+  for (const f of await runFlow(p, cfg, { steps: [{ blocked: '#s', why: 'no photo' }] })) results[f.check] = true;
+  // Result that unmounts itself after 1 s → result-vanished.
+  p = await page(
+    `<button id="s" onclick="if(!window.b){window.b=1;fetch('http://x/api/v1/save',{method:'POST'}).then(()=>{document.body.insertAdjacentHTML('beforeend','<div id=done>Done</div>');setTimeout(()=>document.getElementById('done').remove(),1000)})}">Save</button>`,
+  );
+  for (const f of await runFlow(p, cfg, { submit: '#s', expect: '#done' })) results[f.check] = true;
   // A guarded button with a result: clean.
   p = await page(
     `<button id="s" onclick="if(!window.b){window.b=1;fetch('http://x/api/v1/save',{method:'POST'}).then(()=>{document.body.insertAdjacentHTML('beforeend','<div id=done>Done</div>')})}">Save</button>`,
   );
-  const clean = await runFlow(p, cfg, { submit: '#s', expect: '#done' });
+  const clean = [
+    ...(await runFlow(await page(`<button id="r" disabled onclick="fetch('http://x/api/v1/save',{method:'POST'})">Save</button>`), cfg, { steps: [{ blocked: '#r' }] })),
+    ...(await runFlow(p, cfg, { submit: '#s', expect: '#done' })),
+  ];
   await browser.close();
   let ok = true;
-  for (const c of ['double-submit', 'submit-no-result', 'submit-not-sent', 'draft-lost']) {
+  for (const c of ['double-submit', 'submit-no-result', 'submit-not-sent', 'draft-lost', 'required-not-enforced', 'result-vanished']) {
     ok &&= !!results[c];
     console.log(`${results[c] ? '✓' : '✗ MISSED'} ${c}`);
   }

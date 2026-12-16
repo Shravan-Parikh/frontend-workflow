@@ -11,6 +11,7 @@
  * Always: app.name from project.config.json → index.html <title> and public/config.json appName.
  * Run: npm run parts (the gate and dev/build run it first). Never hand-edit a generated file.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +27,9 @@ const list = (dir) =>
         .map((f) => path.join(dir, f))
     : [];
 const rel = (f) => path.relative(ROOT, f);
+const sha = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
+/** Hash of each generated messages/<lang>.json as the last merge wrote it (to spot hand edits). */
+const STAMP_FILE = path.join(ROOT, 'src/shared/i18n/parts/.merged.json');
 const errors = [];
 const summary = [];
 
@@ -53,10 +57,33 @@ if (fs.existsSync(i18nParts))
     .filter((d) => fs.statSync(path.join(i18nParts, d)).isDirectory())) {
     const messages = {};
     for (const f of list(path.join(i18nParts, lang))) deepMerge(messages, read(f), rel(f));
-    fs.writeFileSync(
-      path.join(ROOT, `src/shared/i18n/messages/${lang}.json`),
-      JSON.stringify(messages, null, 2) + '\n',
-    );
+    const out = path.join(ROOT, `src/shared/i18n/messages/${lang}.json`);
+    // messages/<lang>.json is generated. Keys typed straight into it were silently dropped by the next
+    // merge (RM-PM run 5). If it was edited by hand since the last merge, refuse and name the keys.
+    const stamps = fs.existsSync(STAMP_FILE) ? JSON.parse(fs.readFileSync(STAMP_FILE, 'utf8')) : {};
+    if (fs.existsSync(out) && stamps[lang] && stamps[lang] !== sha(fs.readFileSync(out))) {
+      const flat = (o, p = '', acc = {}) => {
+        for (const [k, v] of Object.entries(o)) {
+          const key = p ? `${p}.${k}` : k;
+          if (v && typeof v === 'object') flat(v, key, acc);
+          else acc[key] = v;
+        }
+        return acc;
+      };
+      const before = flat(JSON.parse(fs.readFileSync(out, 'utf8')));
+      const after = flat(messages);
+      const lost = Object.keys(before).filter((k) => before[k] !== after[k]);
+      if (lost.length) {
+        console.error(
+          `✗ src/shared/i18n/messages/${lang}.json was edited by hand; merging would drop or change ${lost.length} key(s): ${lost.slice(0, 12).join(', ')}${lost.length > 12 ? ' …' : ''}\n  Move them into src/shared/i18n/parts/${lang}/<area>.json (the lead's keys: parts/${lang}/00-core.json), then run npm run parts again.`,
+        );
+        process.exit(1);
+      }
+    }
+    const text = JSON.stringify(messages, null, 2) + '\n';
+    fs.writeFileSync(out, text);
+    stamps[lang] = sha(Buffer.from(text));
+    fs.writeFileSync(STAMP_FILE, JSON.stringify(stamps, null, 2) + '\n');
     summary.push(`${lang}: ${Object.keys(messages).length} namespaces`);
   }
 

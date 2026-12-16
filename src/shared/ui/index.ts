@@ -5,6 +5,7 @@ export { DataTable, type Column } from './DataTable';
 export { DatePicker, DateRangePicker, NO_DATES, type DateRange } from './DatePicker';
 export { ConfirmDialog, Dialog, ResultDialog, type ResultTone } from './Dialog';
 export { Field, fieldBox, labelClass } from './Field';
+export { KeepTokens } from './KeepTokens';
 export { Filters, type FilterField } from './Filters';
 export { LoadSentinel } from './LoadSentinel';
 export { ActionMenu, KebabMenu, type MenuItem } from './Menu';

@@ -7,7 +7,7 @@
     "locale": "fw.locale"
   },
   "auth": {
-    "storage": "sessionStorage",
+    "storage": "localStorage",
     "key": "fw.session",
     "sessions": {
       "admin": {
@@ -108,8 +108,9 @@
     }
   ],
   "pixel": {
-    "warnAbovePercent": 3,
-    "errorAbovePercent": 12
+    "warnAbovePercent": 1,
+    "errorAbovePercent": 2.5,
+    "twins": true
   },
   "flows": [
     {

@@ -337,8 +337,13 @@ async function framesUnder(fileKey, roots, label = 'indexing') {
         if (!n) continue;
         if (n.type === 'CANVAS' || n.type === 'SECTION') {
           const section = n.type === 'SECTION' ? [t.section, n.name].filter(Boolean).join(' / ') : t.section;
-          for (const c of n.children ?? [])
-            next.push({ id: c.id, page: t.page, section, type: c.type, name: c.name, w: round(c.absoluteBoundingBox?.width ?? 0), h: round(c.absoluteBoundingBox?.height ?? 0) });
+          // A child's type, name and size are already here: only sections need another fetch. (RM-PM
+          // run 5: fetching every frame again at depth=1 made the index alone take ~20 min.)
+          for (const c of n.children ?? []) {
+            const row = { id: c.id, page: t.page, section, type: c.type, name: c.name, w: round(c.absoluteBoundingBox?.width ?? 0), h: round(c.absoluteBoundingBox?.height ?? 0) };
+            if (FRAME_TYPES.includes(c.type)) out.push(row);
+            else if (c.type === 'SECTION') next.push(row);
+          }
         } else if (FRAME_TYPES.includes(n.type))
           out.push({ id: n.id, page: t.page, section: t.section ?? null, name: n.name, type: n.type, w: round(n.absoluteBoundingBox?.width ?? 0), h: round(n.absoluteBoundingBox?.height ?? 0) });
       }
@@ -358,6 +363,8 @@ const framePath = (f) => [f.page, f.section, f.name].filter(Boolean).join(' / ')
  * so intake can see every other page. Narrower or wider only on purpose:
  *   --scope link   only the linked node(s)          --scope file   every page of the file
  *   --page "<name>" (repeatable) add a page         --index-only   write file-index.json, pull nothing
+ *   --first "<regex>" (repeatable) pull matching sections/frames first (default order: current
+ *   design, then the rest, then old versions / WIP / light copies)
  */
 async function pull(links) {
   fs.mkdirSync(path.join(REF, 'frames'), { recursive: true });
@@ -479,7 +486,20 @@ async function pull(links) {
       });
     }
     saveInventory();
-    const todo = targets.filter((t) => refresh || !fs.existsSync(path.join(REF, byId.get(`${fileKey}:${t.id}`).spec)));
+    // Current design first: frames matching --first "<regex>" (repeatable), then the rest, then
+    // sections that read like old versions, WIP or archives (DigiScrapyard run 2 lost its first hour
+    // to older versions and light twins under the REST rate limit).
+    const first = argv.flatMap((a, i) => (a === '--first' && argv[i + 1] ? [new RegExp(argv[i + 1], 'i')] : []));
+    const later = /\b(old|older|archive[d]?|wip|deprecated|unused|copy|v\d+|version \d+|light)\b/i;
+    const rank = (t) => {
+      const label = `${t.section ?? ''} / ${t.name ?? ''}`;
+      return first.some((r) => r.test(label)) ? 0 : later.test(label) ? 2 : 1;
+    };
+    const todo = targets
+      .filter((t) => refresh || !fs.existsSync(path.join(REF, byId.get(`${fileKey}:${t.id}`).spec)))
+      .map((t, i) => ({ t, i }))
+      .sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i)
+      .map(({ t }) => t);
     log(`  ${targets.length} frame(s) in scope (all listed in design-ref/inventory.json), ${targets.length - todo.length} already pulled, ${todo.length} to pull`);
 
     // 4. Full trees, in batches, with geometry. A batch that still fails after the API's own retries
@@ -876,6 +896,9 @@ async function main() {
   }
   if (!links.length) throw new Error('No Figma links given.');
   await pull(links);
+  // A pull started in a shell that later died stops silently mid-way (RM-PM run 5 at 432/1502):
+  // this line in design-ref/figma-pull.log is how to tell a finished pull from a dead one.
+  log(`figma-pull finished ${new Date().toISOString()} (exit code ${process.exitCode ?? 0})`);
 }
 
 main().catch((e) => {

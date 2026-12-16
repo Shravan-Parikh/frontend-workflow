@@ -17,7 +17,7 @@ From `design-ref/tokens-observed.json` (most-used first) and DECISIONS:
 - Type scale: one `--text-*` per distinct Figma text style (size + line-height + weight via utility). Name by role (caption, body-sm, body, title, heading, display, + any extra like `kpi`).
 - Radius, shadows, spacing tokens (`sidebar`, `topbar` widths/heights) from the specs.
 - Dark block: from the designer's answer or derived (keep contrast ≥ 4.5:1 for text; the gate's axe check verifies).
-- Fonts: `@fontsource/<family>` (install exact weights used) imported in `main.tsx`; set `--font-sans`. Devanagari fallback if Hindi is on.
+- Fonts: `@fontsource/<family>` (install exact weights used) imported in `main.tsx`; set `--font-sans`. Devanagari fallback if Hindi is on. The template ships Inter 400–700: swap it if Figma uses another family. Naming a font in `--font-sans` without loading it is caught by the audit (`font-not-loaded`): computed styles still say the font's name, so `qa:measure` alone can't see it.
 
 ## 3. Assets and icons
 - Copy needed files from `design-ref/assets/` to `src/assets/` (SVGs optimised, names in kebab-case). Logos as `<img>` with width/height.

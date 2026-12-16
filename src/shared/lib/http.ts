@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { getConfig } from '@/shared/config/runtime';
+import { getConfig, qaHooksEnabled } from '@/shared/config/runtime';
 import { session } from '@/shared/lib/session';
 
 /** Every failure becomes one ApiError. `code` maps to a translated, user-safe message (errors.<code>). */
@@ -37,6 +37,18 @@ const codeFor = (status: number): ApiErrorCode => {
 
 type RequestOptions = Omit<RequestInit, 'body'> & { json?: unknown };
 
+// Demo server (no service worker): the mock scenario travels as a header, so ?msw=error works per tab.
+const SCENARIO_KEY = 'fw.msw';
+if (qaHooksEnabled && typeof window !== 'undefined') {
+  const fromUrl = new URLSearchParams(window.location.search).get('msw');
+  if (fromUrl) sessionStorage.setItem(SCENARIO_KEY, fromUrl);
+}
+const scenarioHeader = (): Record<string, string> => {
+  if (!qaHooksEnabled || typeof sessionStorage === 'undefined') return {};
+  const v = sessionStorage.getItem(SCENARIO_KEY);
+  return v && v !== 'default' ? { 'x-demo-scenario': v } : {};
+};
+
 export async function request<T>(
   path: string,
   schema: z.ZodType<T>,
@@ -52,6 +64,7 @@ export async function request<T>(
         Accept: 'application/json',
         ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...scenarioHeader(),
         ...headers,
       },
       body: json !== undefined ? JSON.stringify(json) : undefined,
